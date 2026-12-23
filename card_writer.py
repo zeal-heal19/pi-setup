@@ -19,6 +19,7 @@ import tempfile
 import time
 import urllib.request
 import hashlib
+import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_PATH = os.path.join(HERE, "deployer-settings.json")
@@ -44,6 +45,9 @@ DEFAULT_SETTINGS = {
     "wifi_country": "IN",
     "timezone": "Asia/Kolkata",
 }
+
+
+BUNDLE_NAME = "offline-2026-04-21"     # packages for IMAGE, built by offline/build-bundle.sh
 
 
 class CardError(Exception):
@@ -191,6 +195,42 @@ def ensure_image(progress):
     return path
 
 
+def ensure_bundle(progress, settings):
+    """The offline packages for IMAGE (built once, ~400 MB). Rebuilt when the
+    display app's Python requirements change."""
+    image = ensure_image(progress)
+    req = run(["git", "-C", settings["display_repo"], "show",
+               settings["display_branch"] + ":requirments.txt"])
+    for base in (CACHE_DIR, os.path.expanduser("~/rpi-imager/cache")):
+        b = os.path.join(base, BUNDLE_NAME)
+        if os.path.exists(os.path.join(b, "debs", "Packages")):
+            try:
+                same = open(os.path.join(b, "requirements.txt")).read() == req
+            except OSError:
+                same = False
+            if same:
+                return b
+    b = os.path.join(CACHE_DIR, BUNDLE_NAME)
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    reqf = os.path.join(CACHE_DIR, "requirements.txt")
+    with open(reqf, "w") as f:
+        f.write(req)
+    progress("Downloading the offline packages (first time only, about 400 MB, 5 minutes)...", 0)
+    p = subprocess.Popen(["sudo", "-n", os.path.join(HERE, "offline", "build-bundle.sh"), image, b, reqf],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    tail = []
+    for line in p.stdout:
+        tail = (tail + [line.rstrip()])[-15:]
+        m = re.match(r"Get:(\d+) ", line)
+        if m:
+            progress(f"Downloading the offline packages... {m.group(1)} files", None)
+        elif line.startswith("== "):
+            progress("Offline packages: " + line[3:].strip(), None)
+    if p.wait() != 0:
+        raise CardError("Could not build the offline packages:\n" + "\n".join(tail))
+    return b
+
+
 def yaml_str(v):
     return json.dumps(str(v), ensure_ascii=False)   # JSON strings are valid YAML
 
@@ -244,6 +284,11 @@ def build_payload(data, settings, progress):
     shutil.copy(os.path.join(HERE, "pi-setup.sh"), d)
     shutil.copy(os.path.join(HERE, "firstboot", "salah-firstboot.sh"), d)
     shutil.copy(os.path.join(HERE, "firstboot", "salah-firstboot.service"), d)
+    for f in ("offline-apt.sh", "salah-online-tasks.sh"):
+        shutil.copy(os.path.join(HERE, "firstboot", f), d)
+    shutil.copytree(os.path.join(HERE, "firstboot", "screen"), os.path.join(d, "screen"),
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    now = time.time()
     env = {
         "MOSQUE_NAME": data["mosque_name"],
         "MOSQUE_LAT": data["latitude"],
@@ -257,7 +302,10 @@ def build_payload(data, settings, progress):
         "SMTP_RECEIVER": settings.get("smtp_receiver", ""),
         "WIFI_SSID": settings["wifi_ssid"],
         "PI_VERSION": "4",
-        "APP_VERSION": f"{ref} {rev}",
+        "APP_VERSION": f"{ref.replace('origin/', '')} · {rev}",
+        "CARD_WRITTEN": time.strftime("%-d %b, %-I:%M %p", time.localtime(now)),
+        "CARD_WRITTEN_EPOCH": str(int(now)),
+        "OFFLINE_DIR": "/opt/salah-offline",
     }
     with open(os.path.join(d, "setup.env"), "w") as f:
         f.write(shell_env(env))
@@ -325,6 +373,47 @@ def network_config(settings):
     ])
 
 
+def copy_bundle(dev, bundle, progress):
+    """Grow the card's system partition to the whole card and put the offline
+    packages in /opt/salah-offline."""
+    progress("Making room on the card...", 99)
+    parts = [l.split()[0] for l in run(["lsblk", "-ln", "-o", "NAME,TYPE", dev]).splitlines()
+             if l.split()[-1] == "part"]
+    if len(parts) < 2:
+        raise CardError("Could not find the card's system partition.")
+    root = "/dev/" + parts[1]
+    subprocess.run(["sudo", "-n", "sh", "-c", f"echo ',+' | sfdisk -q --no-reread -N 2 {shlex.quote(dev)}"],
+                   capture_output=True)
+    subprocess.run(["sudo", "-n", "partx", "-u", dev], capture_output=True)
+    subprocess.run(["sudo", "-n", "blockdev", "--rereadpt", dev], capture_output=True)
+    time.sleep(2)
+    subprocess.run(["sudo", "-n", "e2fsck", "-pf", root], capture_output=True)
+    r = subprocess.run(["sudo", "-n", "resize2fs", root], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise CardError("Could not enlarge the card's system partition: " + r.stderr.strip()[-300:])
+    mnt = tempfile.mkdtemp(prefix="sw-root-")
+    sudo("mount", root, mnt)
+    try:
+        progress("Copying the offline packages to the card (about 400 MB)...", 99)
+        dest = os.path.join(mnt, "opt", "salah-offline")
+        sudo("rm", "-rf", dest)
+        sudo("mkdir", "-p", dest)
+        for sub in ("debs", "wheels"):
+            sudo("cp", "-r", os.path.join(bundle, sub), dest + "/")
+        for f in ("packages.txt", "requirements.txt", "image.txt"):
+            if os.path.exists(os.path.join(bundle, f)):
+                sudo("cp", os.path.join(bundle, f), dest + "/")
+        sudo("chown", "-R", "root:root", dest)
+        sudo("sync")
+        n = len([x for x in os.listdir(os.path.join(bundle, "debs")) if x.endswith(".deb")])
+        got = run(["sudo", "-n", "sh", "-c", f"ls {shlex.quote(dest)}/debs | grep -c '\\.deb$'"]).strip()
+        if str(n) != got or not os.path.exists(os.path.join(mnt, "opt/salah-offline/debs/Packages")):
+            raise CardError(f"Copying the offline packages failed ({got} of {n}).")
+    finally:
+        subprocess.run(["sudo", "-n", "umount", mnt], capture_output=True)
+        os.rmdir(mnt)
+
+
 def write_card(dev, form, progress):
     """Generator-free worker: calls progress(msg, pct=None). Raises CardError."""
     check_sudo()
@@ -335,6 +424,7 @@ def write_card(dev, form, progress):
         raise CardError("That card is no longer connected. Refresh the list.")
 
     image = ensure_image(progress)
+    bundle = ensure_bundle(progress, settings)
     payload, app_version = build_payload(data, settings, progress)
     try:
         # unmount anything ChromeOS/Linux mounted from the card
@@ -400,7 +490,9 @@ def write_card(dev, form, progress):
             # check what we wrote
             need = ["user-data", "network-config", "meta-data", "salah-setup/setup.env",
                     "salah-setup/app.tar.gz", "salah-setup/pi-setup.sh",
-                    "salah-setup/salah-firstboot.sh", "salah-setup/salah-firstboot.service"]
+                    "salah-setup/salah-firstboot.sh", "salah-setup/salah-firstboot.service",
+                    "salah-setup/offline-apt.sh", "salah-setup/salah-online-tasks.sh",
+                    "salah-setup/screen/screen.py", "salah-setup/screen/fonts/Inter-Bold.ttf"]
             missing = [n for n in need if not os.path.exists(os.path.join(mnt, n))]
             if missing:
                 raise CardError("Missing on card: " + ", ".join(missing))
@@ -408,6 +500,7 @@ def write_card(dev, form, progress):
             subprocess.run(["sudo", "-n", "umount", mnt], capture_output=True)
             os.rmdir(mnt)
         sudo("sync")
+        copy_bundle(dev, bundle, progress)
         progress("Card ready", 100)
         return {"app_version": app_version, "connect": bool(data["connect_key"]),
                 "mosque_name": data["mosque_name"], "mosque_code": data["mosque_code"]}

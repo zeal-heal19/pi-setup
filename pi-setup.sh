@@ -356,12 +356,20 @@ setup_python_venv() {
     print_info "Activating virtual environment..."
     source "$VENV_DIR/bin/activate"
 
+    # OFFLINE_DIR (hands-off card setup): install from the wheels on the card, no internet
+    PIP_SRC=()
+    if [ -n "${OFFLINE_DIR:-}" ] && [ -d "$OFFLINE_DIR/wheels" ]; then
+        PIP_SRC=(--no-index --find-links "$OFFLINE_DIR/wheels")
+        print_info "Installing Python packages from the card ($OFFLINE_DIR/wheels)"
+    fi
+
     print_info "Upgrading pip..."
-    pip install --upgrade pip | tee -a "$LOG_FILE"
+    pip install "${PIP_SRC[@]}" --upgrade pip 2>&1 | tee -a "$LOG_FILE"
 
     print_info "Installing Python dependencies from requirements.txt..."
     if [ -f "requirments.txt" ]; then
-        pip install -r requirments.txt | tee -a "$LOG_FILE"
+        pip install "${PIP_SRC[@]}" -r requirments.txt 2>&1 | tee -a "$LOG_FILE"
+        [ "${PIPESTATUS[0]}" -eq 0 ] || { print_error "Python packages failed to install"; exit 1; }
         print_success "Python dependencies installed"
     else
         print_warning "requirments.txt not found, skipping Python dependencies"
@@ -1460,7 +1468,9 @@ send_completion_email() {
     print_info "Sending setup completion email..."
 
     export SMTP_SENDER SMTP_PASSWORD SMTP_RECEIVER
-    PROJECT_DIR_VAL="$PROJECT_DIR" $HOME/myenv/bin/python3 << 'EOFPY'
+    local EMAIL_PY
+    EMAIL_PY=${EMAIL_SCRIPT_OUT:-$(mktemp)}
+    cat > "$EMAIL_PY" << 'EOFPY'
 import smtplib, os, json, socket
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -1667,7 +1677,17 @@ try:
     print("Email sent successfully")
 except Exception as e:
     print(f"Failed to send email: {e}")
+    sys.exit(1)
 EOFPY
+    chmod 600 "$EMAIL_PY"
+    # SALAH_DEFER_EMAIL (hands-off card setup): no internet yet — the setup
+    # runner sends it at the end, when the salah-e-waqt hotspot is on.
+    if [ "${SALAH_DEFER_EMAIL:-}" = "1" ]; then
+        print_info "Email saved for later: $EMAIL_PY (sent when internet is available)"
+    else
+        PROJECT_DIR_VAL="$PROJECT_DIR" $HOME/myenv/bin/python3 "$EMAIL_PY" || true
+        [ -n "${EMAIL_SCRIPT_OUT:-}" ] || rm -f "$EMAIL_PY"
+    fi
 
     print_success "Setup completion email step finished"
 }
