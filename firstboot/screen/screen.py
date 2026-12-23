@@ -40,22 +40,26 @@ RED = (229, 72, 77); INK = (28, 28, 30)
 
 # install steps and rough seconds on a Pi 4 (only for the percentage)
 STEPS = [("check", 15), ("packages", 600), ("clone", 20), ("python", 60), ("mosque", 5),
-         ("network", 30), ("security", 20), ("rtc", 20), ("kiosk", 40), ("tv", 15),
+         ("network", 30), ("security", 20), ("rtc", 20), ("kiosk", 40), ("display", 15),
          ("internet", 0), ("restart", 0)]
 
 SLIDES = [
-    ("clock",   "Prayer times, always on time",
-                "Azan and Jamat for all five prayers and Jumu'ah, with a countdown to the next one."),
+    ("mosque",  "Salah times, always on time",
+                "Azan and Jamat for all five prayers and Jumu'ah, with a countdown to the next Salah."),
     ("phone",   "Update timings from your phone",
                 "Change timings in the Salah-e-Waqt app. The display updates in seconds."),
     ("moon",    "Ready for Ramadan and Eid",
                 "Sehri, Iftar and Taraweeh in Ramadan, and Eid namaz times when Eid comes."),
+    ("hijri",   "Hijri date",
+                "The Islamic date is shown in turn with the English date, and changes at Maghrib."),
     ("sun",     "Sunrise, Zawal and more",
                 "Sunrise, Zawal, Ishraq, Chasht and Tahajjud, worked out for your masjid."),
     ("book",    "Hadith and the 99 Names of Allah",
                 "Shown on screen through the day."),
-    ("tv",      "Switches the TV on and off",
-                "The TV turns off at night and back on early in the morning, by itself."),
+    ("theme",   "Choose the look",
+                "Pick the display's theme from the Salah-e-Waqt app."),
+    ("display", "Switches the display on and off",
+                "The display turns off at night and back on early in the morning, by itself."),
     ("offline", "Works without internet",
                 "The display runs its own WiFi, and the clock module keeps the time."),
 ]
@@ -222,7 +226,49 @@ def draw_icon(kind, t, s=70):
             yy = by - s * 0.35 + k * s * 0.32
             d.line([(cx - s * 0.75, yy - 4), (cx - s * 0.2, yy)], fill=GOLD, width=4)
             d.line([(cx + s * 0.2, yy), (cx + s * 0.75, yy - 4)], fill=GOLD, width=4)
-    elif kind == "tv":
+    elif kind == "mosque":
+        base = cy + s * 0.85
+        cx -= s * 0.12                                   # make room on the right for the Azan waves
+        dx = -s * 0.25                                   # building left of centre, minaret right
+        d.line([(cx - s * 0.8 + dx, base), (cx + s * 1.0, base)], fill=GOLD, width=w)
+        d.rectangle([cx - s * 0.7 + dx, cy - s * 0.05, cx + s * 0.7 + dx, base], outline=GOLD, width=w)
+        d.chord([cx - s * 0.62 + dx, cy - s * 0.75, cx + s * 0.62 + dx, cy + s * 0.5], 180, 360, outline=GOLD, width=w)
+        d.line([(cx + dx, cy - s * 0.75 + 2), (cx + dx, cy - s * 0.98)], fill=GOLD, width=5)
+        d.ellipse([cx + dx - 6, cy - s * 1.08 - 6, cx + dx + 6, cy - s * 1.08 + 6], fill=GOLD)
+        d.chord([cx - s * 0.22 + dx, cy + s * 0.35, cx + s * 0.22 + dx, cy + s * 0.75], 180, 360, fill=GOLD)
+        d.rectangle([cx - s * 0.22 + dx, cy + s * 0.55, cx + s * 0.22 + dx, base], fill=GOLD)
+        mx = cx + s * 0.82
+        d.rectangle([mx - s * 0.13, cy - s * 0.55, mx + s * 0.13, base], outline=GOLD, width=w - 2)
+        d.polygon([(mx - s * 0.17, cy - s * 0.55), (mx + s * 0.17, cy - s * 0.55), (mx, cy - s * 0.95)], fill=GOLD)
+        for k in range(3):                               # the Azan going out from the minaret
+            ph = (t * 0.6 - k * 0.33) % 1.0
+            r = s * (0.25 + 0.45 * ph)
+            d.arc([mx - r, cy - s * 0.75 - r, mx + r, cy - s * 0.75 + r], -40, 40,
+                  fill=GOLD + (int(230 * (1 - ph)),), width=5)
+    elif kind == "hijri":
+        d.rounded_rectangle([cx - s * 0.85, cy - s * 0.7, cx + s * 0.85, cy + s * 0.9], 14, outline=GOLD, width=w)
+        d.line([(cx - s * 0.85, cy - s * 0.3), (cx + s * 0.85, cy - s * 0.3)], fill=GOLD, width=w)
+        for x in (-0.45, 0.45):
+            d.line([(cx + s * x, cy - s * 0.95), (cx + s * x, cy - s * 0.55)], fill=GOLD, width=w)
+        ph = (math.sin(t * 1.2) + 1) / 2                 # the crescent waxes and wanes
+        r = s * 0.36; mcx, mcy = cx, cy + s * 0.32
+        moon = Image.new("L", (S, S), 0); md = ImageDraw.Draw(moon)
+        md.ellipse([mcx - r, mcy - r, mcx + r, mcy + r], fill=255)
+        o = r * (0.2 + 1.3 * ph)
+        md.ellipse([mcx - r + o, mcy - r - 3, mcx + r + o, mcy + r - 3], fill=0)
+        im.paste(Image.new("RGBA", (S, S), GOLD + (255,)), (0, 0), moon)
+    elif kind == "theme":
+        cols = [GOLD, (62, 110, 84), (120, 132, 170)]
+        sel = (t / 1.6) % 3                              # the selection moves between swatches
+        for k, c in enumerate(cols):
+            x = cx + (k - 1) * s * 0.66
+            d.ellipse([x - s * 0.24, cy - s * 0.24, x + s * 0.24, cy + s * 0.24], fill=c)
+        cur = int(sel) % 3; nxt = (cur + 1) % 3
+        fr = ease_out(((sel % 1) - 0.65) / 0.35)        # glide to the next one near the end
+        x = cx + ((cur - 1) + ((nxt - 1) - (cur - 1)) * fr) * s * 0.66
+        d.ellipse([x - s * 0.34, cy - s * 0.34, x + s * 0.34, cy + s * 0.34], outline=WHITE, width=5)
+        d.rounded_rectangle([cx - s * 1.15, cy - s * 0.75, cx + s * 1.15, cy + s * 0.75], 22, outline=GOLD, width=w)
+    elif kind == "display":
         on = 0.5 + 0.5 * math.sin(t * math.pi / 2)     # screen fades on and off
         d.rounded_rectangle([cx - s * 0.9, cy - s * 0.62, cx + s * 0.9, cy + s * 0.48], 10,
                             fill=GOLD + (int(150 * on),))
