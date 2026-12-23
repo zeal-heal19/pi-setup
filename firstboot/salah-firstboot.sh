@@ -240,6 +240,8 @@ fi
 mark restart
 echo finishing > "$RUN/mode"
 rm -rf "$PIWORK" "$WORK"
+# the offline packages are installed now: free the ~400 MB they take on the card
+rm -rf "$OFFLINE_DIR"; apt-get clean >> "$LOG" 2>&1 || true
 touch "$DONE"
 systemctl disable salah-firstboot.service >> "$LOG" 2>&1 || true
 echo "==== $(date) setup complete" >> "$LOG"
