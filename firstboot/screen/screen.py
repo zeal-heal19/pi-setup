@@ -20,7 +20,7 @@ and /var/log/salah-setup.log for apt's package counts.
 """
 import os, re, sys, time, math, shlex
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN = "/run/salah-setup"
@@ -43,25 +43,38 @@ STEPS = [("check", 15), ("packages", 600), ("clone", 20), ("python", 60), ("mosq
          ("network", 30), ("security", 20), ("rtc", 20), ("kiosk", 40), ("display", 15),
          ("internet", 0), ("restart", 0)]
 
+# kind: an icon name, "pic:<file>[,<file>]" (pictures in img/), or "qr"
 SLIDES = [
     ("mosque",  "Salah times, always on time",
                 "Azan and Jamat for all five prayers and Jumu'ah, with a countdown to the next Salah."),
-    ("phone",   "Update timings from your phone",
+    ("pic:display-1", "Big and clear for the whole masjid",
+                "The live clock, every Salah time and the next Jamat, easy to read from the back row."),
+    ("pic:phone-05", "Update timings from your phone",
                 "Change timings in the Salah-e-Waqt app. The display updates in seconds."),
-    ("moon",    "Ready for Ramadan and Eid",
+    ("pic:display-3", "Ready for Ramadan and Eid",
                 "Sehri, Iftar and Taraweeh in Ramadan, and Eid namaz times when Eid comes."),
     ("hijri",   "Hijri date",
                 "The Islamic date is shown in turn with the English date, and changes at Maghrib."),
     ("sun",     "Sunrise, Zawal and more",
                 "Sunrise, Zawal, Ishraq, Chasht and Tahajjud, worked out for your masjid."),
-    ("book",    "Hadith and the 99 Names of Allah",
+    ("pic:display-4", "Hadith and the 99 Names of Allah",
                 "Shown on screen through the day."),
-    ("theme",   "Choose the look",
-                "Pick the display's theme from the Salah-e-Waqt app."),
+    ("pic:display-1,display-2", "Choose the look",
+                "Light or dark. Pick the display's theme from the Salah-e-Waqt app."),
     ("display", "Switches the display on and off",
                 "The display turns off at night and back on early in the morning, by itself."),
     ("offline", "Works without internet",
                 "The display runs its own WiFi, and the clock module keeps the time."),
+    ("qr",      "Get the Salah-e-Waqt app",
+                "Scan the code with your phone camera. Free on Android and iPhone."),
+    ("pic:phone-01", "Your masjid's times on your phone",
+                "Exact Azan and Jamat times from your own masjid, wherever you are."),
+    ("pic:phone-02", "Find a masjid near you",
+                "Search by name, or see the masjids closest to you."),
+    ("pic:phone-03", "Azan on time, every Salah",
+                "Your phone gives the Azan at your masjid's time, and shows when the Jamat is."),
+    ("pic:phone-04", "Directions to the masjid",
+                "Open the way to any masjid in Google Maps with one tap."),
 ]
 SLIDE_SECONDS = 8
 FADE = 0.7
@@ -303,6 +316,38 @@ def check_icon(t, s=70):
             d.line([pts[0], pts[1], end], fill=INK, width=13, joint="curve")
     return im
 
+# ---------------------------------------------------------------- pictures
+_imgs = {}
+def picture(name, width=None, height=None, radius=18):
+    """A picture from img/ with rounded corners and a soft shadow, as RGBA."""
+    k = (name, width, height)
+    if k in _imgs:
+        return _imgs[k]
+    try:
+        im = Image.open(os.path.join(HERE, "img", name + (".png" if name == "qr" else ".jpg"))).convert("RGB")
+    except OSError:
+        _imgs[k] = None; return None
+    if width:
+        im = im.resize((width, int(im.height * width / im.width)), Image.LANCZOS)
+    elif height:
+        im = im.resize((int(im.width * height / im.height), height), Image.LANCZOS)
+    pad = 30
+    out = Image.new("RGBA", (im.width + 2 * pad, im.height + 2 * pad), (0, 0, 0, 0))
+    sh = Image.new("L", out.size, 0)
+    ImageDraw.Draw(sh).rounded_rectangle([pad, pad + 10, pad + im.width, pad + im.height + 10], radius, fill=110)
+    sh = sh.filter(ImageFilter.GaussianBlur(14))
+    out.paste((0, 0, 0, 255), (0, 0), sh)
+    mask = Image.new("L", im.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, im.width - 1, im.height - 1], radius, fill=255)
+    out.paste(im, (pad, pad), mask)
+    _imgs[k] = out
+    return out
+
+def qr_tile(size):
+    """The app QR code on a white rounded card."""
+    q = picture("qr", width=size, radius=14)
+    return q
+
 # ---------------------------------------------------------------- the scene
 class Scene:
     def __init__(self, env):
@@ -329,32 +374,92 @@ class Scene:
     def slide_text(self, i):
         """Title and description of slide i on a transparent layer (made once)."""
         if i not in self._slides:
-            _, title, body = SLIDES[i]
-            lay = Image.new("RGBA", (1400, 200), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
-            d.text((700, 0), title, font=F(60, "Bold"), fill=WHITE, anchor="mt")
-            y = 92
-            for l in wrap(body, 32, "Regular", 1100):
-                d.text((700, y), l, font=F(32, "Regular"), fill=SOFT, anchor="mt"); y += 46
+            kind, title, body = SLIDES[i]
+            if kind.startswith("pic:") or kind == "qr":       # text on the right, left-aligned
+                lay = Image.new("RGBA", (760, 420), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
+                y = 0
+                for l in wrap(title, 56, "Bold", 740):
+                    d.text((0, y), l, font=F(56, "Bold"), fill=WHITE); y += 70
+                y += 18
+                for l in wrap(body, 32, "Regular", 700):
+                    d.text((0, y), l, font=F(32, "Regular"), fill=SOFT); y += 46
+                if kind == "qr":
+                    d.text((0, y + 20), "salah-e-waqt-mobile.web.app/get", font=F(28, "Medium"), fill=GOLD)
+                    y += 60
+                lay = lay.crop((0, 0, 760, y + 10))
+            else:
+                lay = Image.new("RGBA", (1400, 200), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
+                d.text((700, 0), title, font=F(60, "Bold"), fill=WHITE, anchor="mt")
+                y = 92
+                for l in wrap(body, 32, "Regular", 1100):
+                    d.text((700, y), l, font=F(32, "Regular"), fill=SOFT, anchor="mt"); y += 46
             self._slides[i] = lay
         return self._slides[i]
+
+    def slide_picture(self, i):
+        """The picture side of a picture slide (made once), centred in a 900 x 560 box."""
+        k = ("pic", i)
+        if k in self._slides:
+            return self._slides[k]
+        kind = SLIDES[i][0]
+        box = Image.new("RGBA", (900, 560), (0, 0, 0, 0))
+        if kind == "qr":
+            ph = picture("phone-01", height=500)
+            q = qr_tile(260)
+            if ph:
+                box.alpha_composite(ph, (230, 280 - ph.height // 2))
+            if q:
+                box.alpha_composite(q, (470, 560 - q.height))
+        else:
+            names = kind[4:].split(",")
+            if len(names) == 1:
+                n = names[0]
+                im = picture(n, height=500) if n.startswith("phone") else picture(n, width=760)
+                if im:
+                    box.alpha_composite(im, (450 - im.width // 2, 280 - im.height // 2))
+            else:                                        # two pictures, overlapping
+                a = picture(names[0], width=560); b = picture(names[1], width=560)
+                if a: box.alpha_composite(a, (0, 20))
+                if b: box.alpha_composite(b, (900 - b.width, 560 - b.height - 10))
+        box = box.crop(box.getbbox())                    # just the pictures, so the slide can be centred
+        self._slides[k] = box
+        return box
 
     def slides(self, im, d, t):
         n = len(SLIDES); i = int(t // SLIDE_SECONDS) % n; local = t % SLIDE_SECONDS
         a_in = ease_out(local / FADE); a_out = ease_out((SLIDE_SECONDS - local) / FADE)
         a = min(a_in, a_out); dy = int((1 - a_in) * 40 - (1 - a_out) * 30)
-        icon = with_alpha(draw_icon(SLIDES[i][0], t), a)
-        im.paste(icon, (W // 2 - icon.width // 2, ICON_Y - icon.height // 2 + dy), icon)
-        lay = with_alpha(self.slide_text(i), a)
-        im.paste(lay, (W // 2 - 700, TEXT_Y + dy), lay)
+        kind = SLIDES[i][0]
+        if kind.startswith("pic:") or kind == "qr":
+            dx = int((1 - a_in) * 60)
+            pic = with_alpha(self.slide_picture(i), a)
+            # a slow drift so the picture never sits still
+            drift = int(math.sin(local / SLIDE_SECONDS * math.pi) * 8)
+            lay = with_alpha(self.slide_text(i), a)
+            tw = max(560, lay.getbbox()[2] if lay.getbbox() else 560)
+            x0 = (W - (pic.width + 50 + tw)) // 2          # picture and text centred together
+            im.paste(pic, (x0 - dx, 510 - pic.height // 2 + drift), pic)
+            im.paste(lay, (x0 + pic.width + 50 + dx, 510 - lay.height // 2 + dy), lay)
+        else:
+            icon = with_alpha(draw_icon(kind, t), a)
+            im.paste(icon, (W // 2 - icon.width // 2, ICON_Y - icon.height // 2 + dy), icon)
+            lay = with_alpha(self.slide_text(i), a)
+            im.paste(lay, (W // 2 - 700, TEXT_Y + dy), lay)
         # dots: the current one stretches into a pill as the slide plays
-        gap = 30; x0 = W // 2 - (n - 1) * gap / 2 - 8
+        gap = 26; x0 = W // 2 - (n - 1) * gap / 2 - 8
         for k in range(n):
             x = x0 + k * gap + (14 if k > i else 0)
             if k == i:
                 w = 12 + 14 * ease_out(local / 0.4)
-                d.rounded_rectangle([x - 6, 754, x - 6 + w, 766], 6, fill=GOLD)
+                d.rounded_rectangle([x - 6, 804, x - 6 + w, 816], 6, fill=GOLD)
             else:
-                d.ellipse([x - 6, 754, x + 6, 766], fill=RING)
+                d.ellipse([x - 6, 804, x + 6, 816], fill=RING)
+        # a small "get the app" code in the corner, except on the big QR slide
+        if kind != "qr":
+            q = qr_tile(130)
+            if q:
+                im.paste(q, (W - 60 - q.width + 30, 800), q)
+                d.text((W - 125, 972), "Get the app", font=F(22, "Medium"), fill=SOFT, anchor="mt")
 
     def progress(self, im, d, t, pct):
         self.shown_pct += (pct - self.shown_pct) * 0.08     # glide towards the real value

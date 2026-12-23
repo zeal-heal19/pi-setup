@@ -492,7 +492,8 @@ def write_card(dev, form, progress):
                     "salah-setup/app.tar.gz", "salah-setup/pi-setup.sh",
                     "salah-setup/salah-firstboot.sh", "salah-setup/salah-firstboot.service",
                     "salah-setup/offline-apt.sh", "salah-setup/salah-online-tasks.sh",
-                    "salah-setup/screen/screen.py", "salah-setup/screen/fonts/Inter-Bold.ttf"]
+                    "salah-setup/screen/screen.py", "salah-setup/screen/fonts/Inter-Bold.ttf",
+                    "salah-setup/screen/img/qr.png"]
             missing = [n for n in need if not os.path.exists(os.path.join(mnt, n))]
             if missing:
                 raise CardError("Missing on card: " + ", ".join(missing))
