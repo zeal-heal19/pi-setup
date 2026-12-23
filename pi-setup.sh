@@ -53,6 +53,9 @@ GIT_USERNAME=""
 GIT_PASSWORD=""
 GIT_BRANCH=""  # optional branch to clone, defaults to repo default branch
 PI_VERSION=""  # 3 or 4 — set via --pi-version or asked interactively
+CONFIG_FILE=""  # --config FILE: answers for every prompt (hands-off setup)
+APP_ARCHIVE=""  # --app-archive FILE: install the display app from a .tar.gz instead of git
+AUTO_MODE=0
 
 # Print colored output
 print_info() {
@@ -140,6 +143,14 @@ parse_arguments() {
                 ;;
             --pi-version)
                 PI_VERSION="$2"
+                shift 2
+                ;;
+            --config)
+                CONFIG_FILE="$2"
+                shift 2
+                ;;
+            --app-archive)
+                APP_ARCHIVE="$2"
                 shift 2
                 ;;
             --help|-h)
@@ -247,7 +258,18 @@ copy_project_files() {
     echo "##STAGE:clone##"
     print_header "STEP 4: Getting Project Files"
 
-    if [ -n "$GIT_REPO_URL" ]; then
+    if [ -n "$APP_ARCHIVE" ]; then
+        print_info "Installing display app from $APP_ARCHIVE"
+        rm -rf "$PROJECT_DIR"
+        mkdir -p "$PROJECT_DIR"
+        tar -xzf "$APP_ARCHIVE" -C "$PROJECT_DIR" 2>&1 | tee -a "$LOG_FILE"
+        if [ ! -f "$PROJECT_DIR/index.html" ] || [ ! -f "$PROJECT_DIR/server.py" ]; then
+            print_error "App archive is missing index.html or server.py"
+            exit 1
+        fi
+        sudo chown -R $PI_USER:$PI_USER "$PROJECT_DIR"
+        print_success "Display app installed"
+    elif [ -n "$GIT_REPO_URL" ]; then
         # Clone from Git repository
         print_info "Cloning from repository: $GIT_REPO_URL"
 
@@ -500,6 +522,10 @@ EOFTIMER
     print_info "Enabling WiFi auto-switcher..."
     sudo systemctl daemon-reload
     sudo systemctl enable wifi-switcher.timer
+    if [ "$AUTO_MODE" = "1" ]; then
+        print_info "Hands-off mode: switcher starts after the final restart (keeps internet during install)"
+        return 0
+    fi
     sudo systemctl start wifi-switcher.timer
 
     print_success "WiFi auto-switcher configured (systemd timer)"
@@ -530,7 +556,14 @@ setup_pi_hotspot() {
     print_header "STEP 7: Setting Up Raspberry Pi as WiFi Hotspot"
 
     HOTSPOT_SSID="my-hotspot"
-    HOTSPOT_PASSWORD="admin@123"
+    # Password comes from the config file (hands-off) or is asked for; never stored in this script
+    if [ -z "$HOTSPOT_PASSWORD" ] && [ "$AUTO_MODE" != "1" ]; then
+        read -s -p " Display Wi-Fi (my-hotspot) password (8+ characters): " HOTSPOT_PASSWORD; echo
+    fi
+    if [ ${#HOTSPOT_PASSWORD} -lt 8 ]; then
+        print_error "my-hotspot password missing or shorter than 8 characters"
+        exit 1
+    fi
 
     # Remove old hotspot profile if exists
     sudo nmcli connection delete "$HOTSPOT_SSID" 2>/dev/null || true
@@ -550,7 +583,7 @@ setup_pi_hotspot() {
     print_success "Hotspot profile created"
     print_info "Hotspot details:"
     echo "  • SSID: $HOTSPOT_SSID"
-    echo "  • Password: $HOTSPOT_PASSWORD"
+    echo "  • Password: (from setup config)"
     echo "  • Pi IP: 10.42.0.1 (assigned by NetworkManager)"
     echo "  • Admin panel: http://10.42.0.1:5000/home"
     echo "  • Mode: Broadcasts by default, switches to salah-e-waqt when found"
@@ -1195,16 +1228,21 @@ setup_mosque_config() {
     echo "========================================="
     echo ""
 
+    if [ "$AUTO_MODE" != "1" ]; then
     read -p " Mosque Name: " MOSQUE_NAME
     read -p " Latitude (e.g. 21.183780): " MOSQUE_LAT
     read -p " Longitude (e.g. 79.066567): " MOSQUE_LON
     read -p " Mosque Code (e.g. 002): " MOSQUE_CODE
+    fi
     echo ""
     echo "-----------------------------------------"
     echo " Admin Login Details"
     echo "-----------------------------------------"
+    if [ "$AUTO_MODE" != "1" ]; then
     read -p " Admin Username: " ADMIN_USERNAME
     read -s -p " Admin Password: " ADMIN_PASSWORD
+    fi
+    export MOSQUE_NAME MOSQUE_LAT MOSQUE_LON MOSQUE_CODE ADMIN_USERNAME ADMIN_PASSWORD
     echo ""
     echo ""
 
@@ -1215,7 +1253,7 @@ setup_mosque_config() {
 
     print_info "Updating mosque-detail.json..."
     $HOME/myenv/bin/python3 << EOFPY
-import json, sys
+import json, sys, os
 
 path = "$MOSQUE_DETAIL_FILE"
 try:
@@ -1224,10 +1262,10 @@ try:
 except:
     data = {}
 
-data['mosque_name'] = "$MOSQUE_NAME"
-data['latitude'] = float("$MOSQUE_LAT")
-data['longitude'] = float("$MOSQUE_LON")
-data['mosque_code'] = "$MOSQUE_CODE"
+data['mosque_name'] = os.environ["MOSQUE_NAME"]
+data['latitude'] = float(os.environ["MOSQUE_LAT"])
+data['longitude'] = float(os.environ["MOSQUE_LON"])
+data['mosque_code'] = os.environ["MOSQUE_CODE"]
 
 with open(path, 'w') as f:
     json.dump(data, f, indent=2)
@@ -1236,7 +1274,7 @@ EOFPY
 
     print_info "Updating prayer-times.config.json..."
     $HOME/myenv/bin/python3 << EOFPY
-import json
+import json, os
 
 path = "$PRAYER_CONFIG_FILE"
 try:
@@ -1245,10 +1283,10 @@ try:
 except:
     data = {}
 
-data['mosque_name'] = "$MOSQUE_NAME"
-data['latitude'] = float("$MOSQUE_LAT")
-data['longitude'] = float("$MOSQUE_LON")
-data['mosque_code'] = "$MOSQUE_CODE"
+data['mosque_name'] = os.environ["MOSQUE_NAME"]
+data['latitude'] = float(os.environ["MOSQUE_LAT"])
+data['longitude'] = float(os.environ["MOSQUE_LON"])
+data['mosque_code'] = os.environ["MOSQUE_CODE"]
 
 with open(path, 'w') as f:
     json.dump(data, f, indent=2)
@@ -1258,7 +1296,7 @@ EOFPY
     if [ -n "$ADMIN_USERNAME" ] && [ -n "$ADMIN_PASSWORD" ]; then
         print_info "Updating users.json..."
         $HOME/myenv/bin/python3 << EOFPY
-import json
+import json, os
 
 path = "$PROJECT_DIR/users.json"
 try:
@@ -1268,7 +1306,7 @@ except:
     data = {}
 
 # Remove old entries and set new admin credentials
-data = {"$ADMIN_USERNAME": {"password": "$ADMIN_PASSWORD"}}
+data = {os.environ["ADMIN_USERNAME"]: {"password": os.environ["ADMIN_PASSWORD"]}}
 
 with open(path, 'w') as f:
     json.dump(data, f, indent=2)
@@ -1365,7 +1403,7 @@ EOFTV
     # Add cron jobs for daily schedule
     print_info "Setting up daily TV schedule..."
     print_info "  • TV OFF:    11:00 PM every day"
-    print_info "  • Pi REBOOT:  4:00 AM every day (TV turns on automatically during boot)"
+    print_info "  • Pi REBOOT:  3:30 AM every day (TV turns on automatically during boot)"
 
     # TV off job in pi user crontab
     (crontab -l 2>/dev/null | grep -v "tv-control" || true; \
@@ -1373,11 +1411,11 @@ EOFTV
 
     # Reboot job in root crontab (sudo /sbin/reboot fails from pi crontab due to PAM)
     (sudo crontab -l 2>/dev/null | grep -v "pi-daily-reboot" || true; \
-     echo "0 4 * * * /sbin/reboot # pi-daily-reboot") | sudo crontab -
+     echo "30 3 * * * /sbin/reboot # pi-daily-reboot") | sudo crontab -
 
     print_success "TV schedule configured!"
     echo "  • Daily OFF:    11:00 PM  (cron: 0 23 * * *)"
-    echo "  • Daily REBOOT:  4:00 AM  (cron: 0 4 * * *)"
+    echo "  • Daily REBOOT:  3:30 AM  (cron: 30 3 * * *)"
     echo "  • Manual off: sudo $TV_SCRIPT off"
     echo "  • Manual on:  sudo $TV_SCRIPT on"
 }
@@ -1401,23 +1439,42 @@ final_configuration() {
 }
 
 ###############################################################################
+# Hands-off mode: lock the display to the TV connected during setup
+###############################################################################
+authorize_connected_tv() {
+    EDID_PATH=$(ls /sys/class/drm/card*-HDMI-A-1/edid 2>/dev/null | head -1)
+    if [ -n "$EDID_PATH" ] && [ "$(wc -c < "$EDID_PATH")" -gt 0 ]; then
+        mkdir -p "$PROJECT_DIR/config"
+        md5sum "$EDID_PATH" | awk '{print $1}' > "$PROJECT_DIR/config/authorized_display.txt"
+        print_success "Display locked to the connected TV"
+    else
+        print_warning "No TV detected on HDMI port 0 - display NOT locked; connect the TV and run setup again"
+    fi
+}
+
+###############################################################################
 # Send Setup Completion Email
 ###############################################################################
 send_completion_email() {
     echo "##STAGE:email##"
-    print_info "Sending setup completion email to zjahid19@gmail.com..."
+    print_info "Sending setup completion email..."
 
+    export SMTP_SENDER SMTP_PASSWORD SMTP_RECEIVER
     PROJECT_DIR_VAL="$PROJECT_DIR" $HOME/myenv/bin/python3 << 'EOFPY'
 import smtplib, os, json, socket
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.mime.image import MIMEImage
 from datetime import datetime
+import sys
+if not (os.environ.get("SMTP_SENDER") and os.environ.get("SMTP_PASSWORD") and os.environ.get("SMTP_RECEIVER")):
+    print("Email settings not given - skipping the completion email")
+    sys.exit(0)
 
 project_dir = os.environ.get("PROJECT_DIR_VAL", "/home/pi/my-application")
-sender      = "noreply.salahewaqt@gmail.com"
-receiver    = "zjahid19@gmail.com"
-password    = "sxwydlvfaxxfwwxj"
+sender      = os.environ.get("SMTP_SENDER", "")
+receiver    = os.environ.get("SMTP_RECEIVER", "")
+password    = os.environ.get("SMTP_PASSWORD", "")
 hostname    = socket.gethostname()
 setup_time  = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -1581,6 +1638,12 @@ html = """
 </html>
 """.replace("MOSQUE_NAME", mosque_name).replace("MOSQUE_CODE", mosque_code).replace("HOSTNAME", hostname).replace("SETUP_TIME", setup_time)
 
+if os.environ.get("SALAH_AUTO") == "1":
+    html = html.replace("Do this within 5 minutes of the kiosk starting &#8212; the app will block itself if not done.",
+                        "&#10003; Done automatically during setup &#8212; nothing to do.")
+    html = html.replace("SSH into the Pi and run the following command:", "(For reference, this is what setup ran:)")
+    html = html.replace("The GitHub token used during installation is no longer needed. Please revoke it immediately to prevent unauthorized access to the repository.",
+                        "No GitHub token was used for this setup.")
 msg_root = MIMEMultipart("related")
 msg_root["From"]    = sender
 msg_root["To"]      = receiver
@@ -1606,7 +1669,7 @@ except Exception as e:
     print(f"Failed to send email: {e}")
 EOFPY
 
-    print_success "Setup completion email sent to zjahid19@gmail.com"
+    print_success "Setup completion email step finished"
 }
 
 ###############################################################################
@@ -1615,6 +1678,19 @@ EOFPY
 main() {
     # Parse command-line arguments
     parse_arguments "$@"
+
+    # Hands-off mode: every answer comes from the config file
+    if [ -n "$CONFIG_FILE" ]; then
+        if [ ! -r "$CONFIG_FILE" ]; then
+            echo "Config file not readable: $CONFIG_FILE"; exit 1
+        fi
+        set -a
+        # shellcheck disable=SC1090
+        . "$CONFIG_FILE"
+        set +a
+        AUTO_MODE=1
+        export SALAH_AUTO=1
+    fi
 
     print_header "RASPBERRY PI PRAYER TIMETABLE SETUP"
     echo "This script will set up everything needed for the prayer timetable kiosk" | tee -a "$LOG_FILE"
@@ -1672,6 +1748,9 @@ main() {
     create_kiosk_script
     setup_autostart
     setup_tv_schedule
+    if [ "$AUTO_MODE" = "1" ]; then
+        authorize_connected_tv
+    fi
     send_completion_email
 #   configure_display
 #   create_env_file
@@ -1760,6 +1839,10 @@ main() {
     echo ""
     print_warning "IMPORTANT: Reboot the Raspberry Pi to start kiosk mode"
     echo ""
+    if [ "$AUTO_MODE" = "1" ]; then
+        print_info "Hands-off mode: the first-boot runner restarts the Pi"
+        return 0
+    fi
     read -p "Would you like to reboot now? (y/n) " -n 1 -r
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
