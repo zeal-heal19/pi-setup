@@ -1,0 +1,16 @@
+[Unit]
+Description=Salah-e-Waqt hands-off display setup
+After=network-online.target cloud-final.service
+Wants=network-online.target
+Conflicts=getty@tty1.service
+ConditionPathExists=!/var/lib/salah-setup.done
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/salah-firstboot.sh
+TimeoutStartSec=0
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

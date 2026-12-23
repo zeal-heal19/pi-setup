@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Salah-e-Waqt — Write SD card</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: Arial, Helvetica, sans-serif; background: #f0f4f0; color: #333; min-height: 100vh; }
+    .header { background: linear-gradient(135deg, #1B5E20, #388E3C); padding: 14px 28px; display: flex; align-items: center; justify-content: space-between; box-shadow: 0 2px 8px rgba(0,0,0,0.2); }
+    .header h1 { color: #fff; font-size: 18px; }
+    .header .tagline { color: #c8e6c9; font-size: 12px; }
+    .header a { color: #c8e6c9; font-size: 13px; text-decoration: none; padding: 6px 14px; border: 1px solid #c8e6c9; border-radius: 6px; margin-left: 8px; }
+    .main { display: grid; grid-template-columns: 420px 1fr; gap: 20px; padding: 20px 28px; max-width: 1400px; margin: 0 auto; }
+    .panel { background: #fff; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,0.08); overflow: hidden; margin-bottom: 20px; }
+    .panel-title { background: #f9fbe7; padding: 14px 20px; font-size: 13px; font-weight: bold; color: #33691e; text-transform: uppercase; letter-spacing: .5px; border-bottom: 1px solid #e8f5e9; display: flex; justify-content: space-between; align-items: center; }
+    .body { padding: 18px 20px; }
+    label { display: block; font-size: 12px; color: #555; margin: 12px 0 4px; font-weight: bold; }
+    label:first-child { margin-top: 0; }
+    input { width: 100%; padding: 9px 11px; border: 1px solid #c8e6c9; border-radius: 7px; font-size: 14px; }
+    input:focus { outline: none; border-color: #388E3C; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .hint { font-size: 11px; color: #888; margin-top: 4px; line-height: 1.4; }
+    .card-item { border: 2px solid #e0e0e0; border-radius: 9px; padding: 12px 14px; margin-bottom: 10px; cursor: pointer; }
+    .card-item.sel { border-color: #388E3C; background: #f1f8e9; }
+    .card-item b { font-size: 15px; }
+    .card-item .cur { font-size: 12px; color: #6d4c41; margin-top: 4px; }
+    .card-item .cur.warn { color: #c62828; font-weight: bold; }
+    button { border: 0; border-radius: 8px; cursor: pointer; font-weight: bold; }
+    .write-btn { width: 100%; padding: 14px; font-size: 16px; background: #1B5E20; color: #fff; margin-top: 16px; }
+    .write-btn:disabled { background: #9e9e9e; cursor: not-allowed; }
+    .small-btn { padding: 6px 12px; font-size: 12px; background: #e8f5e9; color: #1B5E20; }
+    .bar { height: 14px; background: #e8f5e9; border-radius: 7px; overflow: hidden; margin: 14px 0 8px; }
+    .bar div { height: 100%; width: 0; background: #43A047; transition: width .5s; }
+    #status { font-size: 15px; min-height: 22px; }
+    .ok { color: #1B5E20; } .err { color: #c62828; }
+    .steps { font-size: 14px; line-height: 1.7; margin: 10px 0 0 20px; }
+    .setgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+    .saved { font-size: 11px; color: #2e7d32; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+<div class="header">
+  <div><h1>Salah-e-Waqt — Write SD card</h1><div class="tagline">{{ image }} · the Pi sets itself up on first start</div></div>
+  <div><a href="/">Old SSH deploy</a><a href="/logout">Logout</a></div>
+</div>
+
+<div class="main">
+  <div>
+    <div class="panel">
+      <div class="panel-title">Masjid</div>
+      <div class="body">
+        <label>Masjid name</label><input id="mosque_name" placeholder="e.g. Masjid E Mina, Bangalore"/>
+        <div class="row">
+          <div><label>Latitude</label><input id="latitude" placeholder="12.971600"/></div>
+          <div><label>Longitude</label><input id="longitude" placeholder="77.594600"/></div>
+        </div>
+        <label>Masjid code</label><input id="mosque_code" placeholder="e.g. SW-MASJID-009"/>
+        <label>App username (moazzam)</label><input id="admin_user" placeholder="e.g. SW-MASJID-009"/>
+        <label>App password (moazzam)</label><input id="admin_password" type="password"/>
+        <div class="hint">Use the masjid's Salah-e-Waqt app login, so the app connects to the display by itself.</div>
+        <label>Raspberry Pi Connect key (optional)</label><input id="connect_key" placeholder="paste the auth key"/>
+        <div class="hint">connect.raspberrypi.com → sign in → Create auth key. It lasts 6 hours, so start the Pi soon after writing.</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">Settings (same for every display) <button class="small-btn" onclick="toggleSettings()">Edit</button></div>
+      <div class="body">
+        <div id="set-view" class="setgrid" style="font-size:13px;line-height:1.8">
+          <div>Pi password</div><div id="v_pi_password"></div>
+          <div>my-hotspot password</div><div id="v_hotspot_password"></div>
+          <div>Setup Wi-Fi</div><div id="v_wifi_ssid"></div>
+          <div>Completion email</div><div id="v_smtp"></div>
+          <div>Display app version</div><div id="v_display_branch"></div>
+        </div>
+        <div id="set-edit" class="hidden">
+          <label>Pi password (user "pi")</label><input id="s_pi_password" type="password" placeholder="leave empty to keep"/>
+          <label>my-hotspot password (8+ characters)</label><input id="s_hotspot_password" type="password" placeholder="leave empty to keep"/>
+          <label>Setup Wi-Fi name (open phone hotspot)</label><input id="s_wifi_ssid"/>
+          <label>Email from (Gmail)</label><input id="s_smtp_sender"/>
+          <label>Gmail app password</label><input id="s_smtp_password" type="password" placeholder="leave empty to keep"/>
+          <label>Email to</label><input id="s_smtp_receiver"/>
+          <label>Display app branch</label><input id="s_display_branch"/>
+          <button class="write-btn" style="margin-top:12px;padding:10px" onclick="saveSettings()">Save settings</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div>
+    <div class="panel">
+      <div class="panel-title">1. Choose the SD card <button class="small-btn" onclick="loadCards()">Refresh</button></div>
+      <div class="body">
+        <div id="cards">Looking for cards...</div>
+        <div class="hint">Only removable cards are listed. If yours is missing: ChromeOS Settings → Linux → Manage USB devices → turn on the card reader, then Refresh.</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">2. Write</div>
+      <div class="body">
+        <div id="status">Fill in the masjid, choose the card, then press Write card.</div>
+        <div class="bar"><div id="bar"></div></div>
+        <button class="write-btn" id="write-btn" onclick="writeCard()">Write card</button>
+        <div id="after" class="hidden">
+          <p style="margin-top:16px;font-weight:bold" class="ok">Next steps</p>
+          <ol class="steps">
+            <li>Take the card out and put it in the Raspberry Pi.</li>
+            <li>Connect the TV with HDMI (port next to the power) and turn the TV on.</li>
+            <li>Turn on your phone hotspot <b id="ssid2"></b> — open, with mobile data.</li>
+            <li>Plug in the Pi. The TV shows progress for about 30–40 minutes.</li>
+            <li>When the checklist appears, change the TV settings it lists.</li>
+            <li>Turn the hotspot off, wait 2 minutes, join <b>my-hotspot</b> on your phone, open the app and save the timings. The timetable starts.</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+let cards = [], selected = null, settings = {{ settings|tojson }};
+
+function showSettings() {
+  const s = settings;
+  const set = (id, v) => document.getElementById(id).textContent = v || 'not set';
+  set('v_pi_password', s.pi_password); set('v_hotspot_password', s.hotspot_password);
+  set('v_wifi_ssid', s.wifi_ssid ? s.wifi_ssid + ' (open)' : '');
+  set('v_smtp', s.smtp_receiver ? 'to ' + s.smtp_receiver : '');
+  set('v_display_branch', s.display_branch);
+  for (const k of ['wifi_ssid', 'smtp_sender', 'smtp_receiver', 'display_branch'])
+    document.getElementById('s_' + k).value = s[k] || '';
+  document.getElementById('ssid2').textContent = '"' + (s.wifi_ssid || 'salah-e-waqt') + '"';
+}
+function toggleSettings() {
+  document.getElementById('set-view').classList.toggle('hidden');
+  document.getElementById('set-edit').classList.toggle('hidden');
+}
+async function saveSettings() {
+  const body = {};
+  for (const k of ['pi_password', 'hotspot_password', 'wifi_ssid', 'smtp_sender', 'smtp_password', 'smtp_receiver', 'display_branch'])
+    body[k] = document.getElementById('s_' + k).value;
+  const r = await fetch('/card/settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  settings = (await r.json()).settings;
+  for (const k of ['pi_password', 'hotspot_password', 'smtp_password']) document.getElementById('s_' + k).value = '';
+  showSettings(); toggleSettings();
+}
+
+async function loadCards() {
+  const box = document.getElementById('cards');
+  box.textContent = 'Looking for cards...';
+  const r = await fetch('/card/drives'); const d = await r.json();
+  if (d.error) { box.innerHTML = '<span class="err">' + d.error + '</span>'; return; }
+  cards = d.cards;
+  if (!cards.length) { box.innerHTML = '<span class="err">No SD card found.</span>'; selected = null; return; }
+  if (!cards.find(c => c.dev === selected)) selected = cards.length === 1 ? cards[0].dev : null;
+  box.innerHTML = '';
+  for (const c of cards) {
+    const div = document.createElement('div');
+    div.className = 'card-item' + (c.dev === selected ? ' sel' : '');
+    const warn = c.current.startsWith('Salah-e-Waqt display');
+    div.innerHTML = `<b>${c.model} — ${c.size_gb} GB</b> <span style="color:#888;font-size:12px">${c.dev}</span>
+      <div class="cur ${warn ? 'warn' : ''}">${warn ? '⚠ ' : ''}Now on card: ${c.current} — it will be erased</div>`;
+    div.onclick = () => { selected = c.dev; loadCards(); };
+    box.appendChild(div);
+  }
+}
+
+function setStatus(msg, cls, pct) {
+  const s = document.getElementById('status');
+  s.textContent = msg; s.className = cls || '';
+  if (pct !== undefined && pct !== null) document.getElementById('bar').style.width = pct + '%';
+}
+
+async function writeCard() {
+  if (!selected) { setStatus('Choose the SD card first.', 'err'); return; }
+  const c = cards.find(x => x.dev === selected);
+  const form = {dev: selected};
+  for (const k of ['mosque_name', 'latitude', 'longitude', 'mosque_code', 'admin_user', 'admin_password', 'connect_key'])
+    form[k] = document.getElementById(k).value.trim();
+  if (!confirm(`Erase the ${c.size_gb} GB card (${c.current}) and write the display for "${form.mosque_name}"?`)) return;
+  const btn = document.getElementById('write-btn');
+  btn.disabled = true; document.getElementById('after').classList.add('hidden');
+  setStatus('Starting...', '', 0);
+  try {
+    const r = await fetch('/card/write', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(form)});
+    const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = '';
+    while (true) {
+      const {value, done} = await reader.read(); if (done) break;
+      buf += dec.decode(value, {stream: true});
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+        if (!chunk.startsWith('data: ')) continue;
+        const ev = JSON.parse(chunk.slice(6));
+        if (ev.type === 'progress') setStatus(ev.msg, '', ev.pct);
+        else if (ev.type === 'error') setStatus('✗ ' + ev.msg, 'err');
+        else if (ev.type === 'done') {
+          setStatus(`✓ Card ready for ${ev.mosque_name} (${ev.mosque_code}). App version ${ev.app_version}.` +
+                    (ev.connect ? ' Pi Connect key added.' : ' No Pi Connect key.'), 'ok', 100);
+          document.getElementById('after').classList.remove('hidden');
+        }
+      }
+    }
+  } catch (e) { setStatus('✗ ' + e, 'err'); }
+  btn.disabled = false; loadCards();
+}
+
+showSettings(); loadCards();
+</script>
+</body>
+</html>

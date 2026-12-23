@@ -51,7 +51,7 @@ def login():
     if request.method == 'POST':
         if request.form['username'] == ADMIN_USER and request.form['password'] == ADMIN_PASS:
             session['logged_in'] = True
-            return redirect(url_for('index'))
+            return redirect(url_for('card_page'))
         error = 'Invalid credentials. Please try again.'
     return render_template('login.html', error=error)
 
@@ -192,6 +192,76 @@ def deploy():
     )
 
 
+# ===============================================================
+# Hands-off setup: write a ready SD card
+# ===============================================================
+import queue
+import card_writer
+
+
+@app.route('/card')
+def card_page():
+    if 'logged_in' not in session:
+        return redirect(url_for('login'))
+    return render_template('card.html', image=card_writer.IMAGE["name"],
+                           settings=card_writer.settings_summary())
+
+
+@app.route('/card/drives')
+def card_drives():
+    if 'logged_in' not in session:
+        return {'error': 'Unauthorized'}, 401
+    try:
+        return {'cards': card_writer.list_cards()}
+    except Exception as e:
+        return {'error': str(e)}, 500
+
+
+@app.route('/card/settings', methods=['POST'])
+def card_settings():
+    if 'logged_in' not in session:
+        return {'error': 'Unauthorized'}, 401
+    card_writer.save_settings(request.json or {})
+    return {'settings': card_writer.settings_summary()}
+
+
+@app.route('/card/write', methods=['POST'])
+def card_write():
+    if 'logged_in' not in session:
+        return Response('Unauthorized', status=401)
+    form = request.json or {}
+    dev = form.get('dev', '')
+    q = queue.Queue()
+
+    def progress(msg, pct=None):
+        q.put({'type': 'progress', 'msg': msg, 'pct': pct})
+
+    def worker():
+        try:
+            result = card_writer.write_card(dev, form, progress)
+            q.put({'type': 'done', **result})
+        except card_writer.CardError as e:
+            q.put({'type': 'error', 'msg': str(e)})
+        except Exception as e:
+            q.put({'type': 'error', 'msg': f'Unexpected error: {e}'})
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    def stream():
+        while True:
+            try:
+                ev = q.get(timeout=15)
+            except queue.Empty:
+                yield ': keep-alive\n\n'
+                continue
+            yield f"data: {json.dumps(ev)}\n\n"
+            if ev['type'] in ('done', 'error'):
+                break
+
+    return Response(stream_with_context(stream()), mimetype='text/event-stream',
+                    headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+
+
 @app.route('/reboot', methods=['POST'])
 def reboot_pi():
     if 'logged_in' not in session:
@@ -216,6 +286,6 @@ def reboot_pi():
 if __name__ == '__main__':
     def open_browser():
         time.sleep(1)
-        webbrowser.open('http://localhost:5001')
+        webbrowser.open('http://localhost:5001/card')
     threading.Thread(target=open_browser).start()
     app.run(host='0.0.0.0', port=5001, debug=False, threaded=True)

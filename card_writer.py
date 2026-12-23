@@ -1,0 +1,415 @@
+"""
+Write a ready-to-go Salah-e-Waqt SD card.
+
+The card gets Raspberry Pi OS Lite (64-bit, 21 April 2026 - the release the
+display setup was built and tested on) plus first-boot settings in the same
+format Raspberry Pi Imager uses (cloud-init user-data / network-config /
+meta-data). On first boot the Pi installs the display by itself: see
+firstboot/salah-firstboot.sh.
+
+Needs: Linux, passwordless sudo (true in the Chromebook Linux container),
+xz, openssl, git.
+"""
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import tempfile
+import time
+import urllib.request
+import hashlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SETTINGS_PATH = os.path.join(HERE, "deployer-settings.json")
+CACHE_DIR = os.path.join(HERE, "cache")
+
+IMAGE = {
+    "name": "Raspberry Pi OS Lite (64-bit) - 21 April 2026",
+    "url": "https://downloads.raspberrypi.com/raspios_lite_arm64/images/"
+           "raspios_lite_arm64-2026-04-21/2026-04-21-raspios-trixie-arm64-lite.img.xz",
+    "sha256": "4cd31df026fd82243805a326dc0cafd7383f7e3d30c9413e7044d507aae281e2",
+    "file": "lite-2026-04-21.img.xz",
+}
+
+DEFAULT_SETTINGS = {
+    "pi_password": "",
+    "hotspot_password": "",
+    "smtp_sender": "",
+    "smtp_password": "",
+    "smtp_receiver": "",
+    "display_repo": os.path.expanduser("~/display-analysis/repo"),
+    "display_branch": "origin/feature/pi-os-lite-support",
+    "wifi_ssid": "salah-e-waqt",
+    "wifi_country": "IN",
+    "timezone": "Asia/Kolkata",
+}
+
+
+class CardError(Exception):
+    pass
+
+
+# --------------------------------------------------------------- settings
+def load_settings():
+    s = dict(DEFAULT_SETTINGS)
+    if os.path.exists(SETTINGS_PATH):
+        with open(SETTINGS_PATH) as f:
+            s.update(json.load(f))
+    return s
+
+
+def save_settings(new):
+    s = load_settings()
+    for k in DEFAULT_SETTINGS:
+        if k in new and new[k] is not None:
+            v = str(new[k]).strip()
+            # empty password fields mean "keep the saved one"
+            if v == "" and k in ("pi_password", "hotspot_password", "smtp_password"):
+                continue
+            s[k] = v
+    fd, tmp = tempfile.mkstemp(dir=HERE, prefix=".settings-")
+    with os.fdopen(fd, "w") as f:
+        json.dump(s, f, indent=2)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, SETTINGS_PATH)
+    return s
+
+
+def settings_summary():
+    s = load_settings()
+    out = {}
+    for k, v in s.items():
+        if k in ("pi_password", "hotspot_password", "smtp_password"):
+            out[k] = "saved" if v else ""
+        else:
+            out[k] = v
+    return out
+
+
+# --------------------------------------------------------------- helpers
+def run(cmd, **kw):
+    r = subprocess.run(cmd, capture_output=True, text=True, **kw)
+    if r.returncode != 0:
+        raise CardError(f"{' '.join(cmd[:3])}... failed: {(r.stderr or r.stdout).strip()[:300]}")
+    return r.stdout
+
+
+def sudo(*cmd):
+    return run(["sudo", "-n", *cmd])
+
+
+def check_sudo():
+    r = subprocess.run(["sudo", "-n", "true"], capture_output=True)
+    if r.returncode != 0:
+        raise CardError("This computer needs passwordless sudo to write SD cards.")
+
+
+def list_cards():
+    """Removable USB/SD disks only - never the computer's own disk."""
+    out = run(["lsblk", "-J", "-b", "-o", "NAME,SIZE,MODEL,VENDOR,TRAN,RM,TYPE,LABEL,MOUNTPOINT"])
+    cards = []
+    for d in json.loads(out).get("blockdevices", []):
+        if d.get("type") != "disk" or d["name"].startswith(("vd", "loop", "zram", "nvme", "mmcblk0")):
+            continue
+        if d.get("tran") != "usb" and not d.get("rm"):
+            continue
+        size = int(d.get("size") or 0)
+        if size < 4 * 1024**3 or size > 512 * 1024**3:
+            continue
+        labels = [c.get("label") for c in d.get("children", []) if c.get("label")]
+        cards.append({
+            "dev": "/dev/" + d["name"],
+            "size_gb": round(size / 1024**3, 1),
+            "model": " ".join(x for x in [(d.get("vendor") or "").strip(), (d.get("model") or "").strip()] if x) or "SD card",
+            "labels": labels,
+            "current": describe_existing(d["name"], labels),
+        })
+    return cards
+
+
+def describe_existing(name, labels):
+    """If the card already holds a Salah-e-Waqt display, say which masjid."""
+    if "rootfs" not in labels:
+        return "empty or other data" if not labels else "has: " + ", ".join(labels)
+    part = f"/dev/{name}2" if not name[-1].isdigit() else f"/dev/{name}p2"
+    mnt = tempfile.mkdtemp(prefix="sw-peek-")
+    try:
+        if subprocess.run(["sudo", "-n", "mount", "-o", "ro,noload", part, mnt], capture_output=True).returncode != 0:
+            return "Raspberry Pi OS"
+        f = os.path.join(mnt, "home/pi/my-application/config/mosque-detail.json")
+        if os.path.exists(f):
+            try:
+                d = json.load(open(f))
+                return f"Salah-e-Waqt display: {d.get('mosque_name', '?')} ({d.get('mosque_code', '?')})"
+            except Exception:
+                return "Salah-e-Waqt display"
+        return "Raspberry Pi OS"
+    finally:
+        subprocess.run(["sudo", "-n", "umount", mnt], capture_output=True)
+        os.rmdir(mnt)
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def ensure_image(progress):
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    path = os.path.join(CACHE_DIR, IMAGE["file"])
+    # reuse a copy downloaded earlier on this Chromebook
+    other = os.path.expanduser("~/rpi-imager/cache/" + IMAGE["file"])
+    if not os.path.exists(path) and os.path.exists(other):
+        shutil.copyfile(other, path)
+    if os.path.exists(path):
+        progress("Checking the saved Raspberry Pi OS image...")
+        if sha256_file(path) == IMAGE["sha256"]:
+            return path
+        os.remove(path)
+    progress("Downloading Raspberry Pi OS Lite (about 550 MB)...")
+    tmp = path + ".part"
+    with urllib.request.urlopen(IMAGE["url"], timeout=60) as r, open(tmp, "wb") as f:
+        total = int(r.headers.get("Content-Length") or 0)
+        done, last = 0, 0
+        while True:
+            chunk = r.read(1 << 20)
+            if not chunk:
+                break
+            f.write(chunk)
+            done += len(chunk)
+            if total and time.time() - last > 2:
+                progress(f"Downloading... {done * 100 // total}%")
+                last = time.time()
+    if sha256_file(tmp) != IMAGE["sha256"]:
+        os.remove(tmp)
+        raise CardError("Downloaded image failed its checksum. Try again.")
+    os.replace(tmp, path)
+    return path
+
+
+def yaml_str(v):
+    return json.dumps(str(v), ensure_ascii=False)   # JSON strings are valid YAML
+
+
+def shell_env(values):
+    return "".join(f"{k}={shlex.quote(str(v))}\n" for k, v in values.items())
+
+
+# --------------------------------------------------------------- validation
+def validate(form, settings):
+    def need(key, label):
+        v = str(form.get(key, "")).strip()
+        if not v:
+            raise CardError(f"Please fill in: {label}")
+        return v
+    data = {
+        "mosque_name": need("mosque_name", "Masjid name"),
+        "mosque_code": need("mosque_code", "Masjid code"),
+        "admin_user": need("admin_user", "App username"),
+        "admin_password": need("admin_password", "App password"),
+        "connect_key": str(form.get("connect_key", "")).strip(),
+    }
+    try:
+        lat = float(need("latitude", "Latitude"))
+        lon = float(need("longitude", "Longitude"))
+    except ValueError:
+        raise CardError("Latitude and longitude must be numbers, e.g. 21.183780")
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise CardError("Latitude/longitude out of range")
+    data["latitude"], data["longitude"] = lat, lon
+    if not settings.get("pi_password"):
+        raise CardError("Set the Pi password in Settings first")
+    if len(settings.get("hotspot_password", "")) < 8:
+        raise CardError("Set the my-hotspot password (8+ characters) in Settings first")
+    if not os.path.isdir(os.path.join(settings["display_repo"], ".git")):
+        raise CardError(f"Display app repository not found at {settings['display_repo']}")
+    return data
+
+
+# --------------------------------------------------------------- building the card
+def build_payload(data, settings, progress):
+    """Folder that goes onto the card as /boot/firmware/salah-setup."""
+    d = tempfile.mkdtemp(prefix="sw-payload-")
+    os.chmod(d, 0o700)
+    progress("Packing the latest display app...")
+    repo = settings["display_repo"]
+    subprocess.run(["git", "-C", repo, "fetch", "-q", "origin"], capture_output=True, timeout=120)
+    ref = settings["display_branch"]
+    rev = run(["git", "-C", repo, "rev-parse", "--short", ref]).strip()
+    run(["git", "-C", repo, "archive", "--format=tar.gz", "-o", os.path.join(d, "app.tar.gz"), ref])
+    shutil.copy(os.path.join(HERE, "pi-setup.sh"), d)
+    shutil.copy(os.path.join(HERE, "firstboot", "salah-firstboot.sh"), d)
+    shutil.copy(os.path.join(HERE, "firstboot", "salah-firstboot.service"), d)
+    env = {
+        "MOSQUE_NAME": data["mosque_name"],
+        "MOSQUE_LAT": data["latitude"],
+        "MOSQUE_LON": data["longitude"],
+        "MOSQUE_CODE": data["mosque_code"],
+        "ADMIN_USERNAME": data["admin_user"],
+        "ADMIN_PASSWORD": data["admin_password"],
+        "HOTSPOT_PASSWORD": settings["hotspot_password"],
+        "SMTP_SENDER": settings.get("smtp_sender", ""),
+        "SMTP_PASSWORD": settings.get("smtp_password", ""),
+        "SMTP_RECEIVER": settings.get("smtp_receiver", ""),
+        "WIFI_SSID": settings["wifi_ssid"],
+        "PI_VERSION": "4",
+        "APP_VERSION": f"{ref} {rev}",
+    }
+    with open(os.path.join(d, "setup.env"), "w") as f:
+        f.write(shell_env(env))
+    if data["connect_key"]:
+        with open(os.path.join(d, "connect.key"), "w") as f:
+            f.write(data["connect_key"] + "\n")
+    return d, f"{ref} ({rev})"
+
+
+def user_data(settings):
+    pw_hash = subprocess.run(["openssl", "passwd", "-6", "-stdin"], input=settings["pi_password"],
+                             capture_output=True, text=True, check=True).stdout.strip()
+    install = ("install -m 0755 /boot/firmware/salah-setup/salah-firstboot.sh /usr/local/sbin/salah-firstboot.sh"
+               " && install -m 0644 /boot/firmware/salah-setup/salah-firstboot.service /etc/systemd/system/"
+               " && systemctl daemon-reload && systemctl enable salah-firstboot.service"
+               " && systemctl start --no-block salah-firstboot.service")
+    lines = [
+        "#cloud-config",
+        "manage_resolv_conf: false",
+        "",
+        'hostname: "mysystem"',
+        "manage_etc_hosts: true",
+        "",
+        f"timezone: {yaml_str(settings['timezone'])}",
+        "keyboard:",
+        "  model: pc105",
+        '  layout: "us"',
+        "user:",
+        '  name: "pi"',
+        "  shell: /bin/bash",
+        "  lock_passwd: false",
+        f"  passwd: {yaml_str(pw_hash)}",
+        "  sudo: ALL=(ALL) NOPASSWD:ALL",
+        "",
+        "ssh_pwauth: true",
+        "",
+        "runcmd:",
+        "  - [ systemctl, enable, --now, ssh ]",
+        "  - [ rfkill, unblock, wifi ]",
+        f"  - [ sh, -c, {yaml_str(install)} ]",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def network_config(settings):
+    return "\n".join([
+        "network:",
+        "  version: 2",
+        "  ethernets:",
+        "    eth0:",
+        "      dhcp4: true",
+        "      dhcp6: true",
+        "      optional: true",
+        "  wifis:",
+        "    wlan0:",
+        "      dhcp4: true",
+        f"      regulatory-domain: {yaml_str(settings['wifi_country'].upper())}",
+        "      access-points:",
+        f"        {yaml_str(settings['wifi_ssid'])}:",
+        "          auth:",
+        "            key-management: none",
+        "      optional: true",
+        "",
+    ])
+
+
+def write_card(dev, form, progress):
+    """Generator-free worker: calls progress(msg, pct=None). Raises CardError."""
+    check_sudo()
+    settings = load_settings()
+    data = validate(form, settings)
+    cards = {c["dev"]: c for c in list_cards()}
+    if dev not in cards:
+        raise CardError("That card is no longer connected. Refresh the list.")
+
+    image = ensure_image(progress)
+    payload, app_version = build_payload(data, settings, progress)
+    try:
+        # unmount anything ChromeOS/Linux mounted from the card
+        for p in run(["lsblk", "-ln", "-o", "NAME,MOUNTPOINT", dev]).splitlines():
+            parts = p.split(None, 1)
+            if len(parts) == 2 and parts[1].strip():
+                subprocess.run(["sudo", "-n", "umount", "/dev/" + parts[0]], capture_output=True)
+
+        total = int(run(["xz", "--robot", "-l", image]).splitlines()[-1].split("\t")[4])
+        progress("Writing Raspberry Pi OS to the card...", 0)
+        cmd = f"xz -dc {shlex.quote(image)} | dd of={shlex.quote(dev)} bs=4M iflag=fullblock oflag=direct status=progress"
+        p = subprocess.Popen(["sudo", "-n", "sh", "-c", "set -o pipefail 2>/dev/null; " + cmd],
+                             stderr=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        buf, last = b"", 0
+        while True:
+            ch = p.stderr.read(1)
+            if not ch:
+                break
+            if ch in b"\r\n":
+                line = buf.decode(errors="replace"); buf = b""
+                tok = line.split(" ", 1)[0]
+                if tok.isdigit() and time.time() - last > 1.5:
+                    pct = min(99, int(tok) * 100 // total)
+                    progress(f"Writing Raspberry Pi OS to the card... {pct}%", pct)
+                    last = time.time()
+            else:
+                buf += ch
+        if p.wait() != 0:
+            raise CardError("Writing the card failed. Is it write-protected or damaged?")
+        sudo("sync")
+        progress("Adding the masjid settings to the card...", 99)
+        subprocess.run(["sudo", "-n", "blockdev", "--rereadpt", dev], capture_output=True)
+        time.sleep(2)
+        boot = None
+        for _ in range(20):
+            parts = [l.split()[0] for l in run(["lsblk", "-ln", "-o", "NAME,TYPE", dev]).splitlines()
+                     if l.split()[-1] == "part"]
+            if parts and os.path.exists("/dev/" + parts[0]):
+                boot = "/dev/" + parts[0]
+                break
+            time.sleep(0.5)
+        if not boot:
+            raise CardError("Could not find the card's boot partition after writing.")
+        mnt = tempfile.mkdtemp(prefix="sw-boot-")
+        sudo("mount", "-t", "vfat", "-o", f"uid={os.getuid()},gid={os.getgid()},umask=077", boot, mnt)
+        try:
+            if not os.path.exists(os.path.join(mnt, "cmdline.txt")):
+                raise CardError("The card's boot partition looks wrong after writing.")
+            instance = f"salah-e-waqt-{int(time.time() * 1000)}"
+            with open(os.path.join(mnt, "user-data"), "w") as f:
+                f.write(user_data(settings))
+            with open(os.path.join(mnt, "network-config"), "w") as f:
+                f.write(network_config(settings))
+            with open(os.path.join(mnt, "meta-data"), "w") as f:
+                f.write(f"instance-id: {instance}\n")
+            cmdline_path = os.path.join(mnt, "cmdline.txt")
+            cmdline = open(cmdline_path).read().strip()
+            cmdline += f" ds=nocloud;i={instance} cfg80211.ieee80211_regdom={settings['wifi_country'].upper()}"
+            with open(cmdline_path, "w") as f:
+                f.write(cmdline + "\n")
+            shutil.copytree(payload, os.path.join(mnt, "salah-setup"))
+            os.sync()
+            # check what we wrote
+            need = ["user-data", "network-config", "meta-data", "salah-setup/setup.env",
+                    "salah-setup/app.tar.gz", "salah-setup/pi-setup.sh",
+                    "salah-setup/salah-firstboot.sh", "salah-setup/salah-firstboot.service"]
+            missing = [n for n in need if not os.path.exists(os.path.join(mnt, n))]
+            if missing:
+                raise CardError("Missing on card: " + ", ".join(missing))
+        finally:
+            subprocess.run(["sudo", "-n", "umount", mnt], capture_output=True)
+            os.rmdir(mnt)
+        sudo("sync")
+        progress("Card ready", 100)
+        return {"app_version": app_version, "connect": bool(data["connect_key"]),
+                "mosque_name": data["mosque_name"], "mosque_code": data["mosque_code"]}
+    finally:
+        shutil.rmtree(payload, ignore_errors=True)
