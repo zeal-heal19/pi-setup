@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
-"""Salah-e-Waqt first-boot setup screen.
+"""Salah-e-Waqt first-boot setup screen (animated).
 
-Draws the setup progress straight onto the TV (Linux framebuffer /dev/fb0),
-so it works before any desktop or browser is installed. Needs only Python 3
-and Pillow (python3-pil, installed from the card first).
+Draws straight onto the TV (Linux framebuffer /dev/fb0), so it works before any
+desktop or browser is installed. Needs only Python 3 and Pillow (python3-pil,
+installed from the card first). Looks like an OS installer: the logo, one
+display feature at a time, and a single status line with a progress bar.
 
 It reads what the setup runner writes to /run/salah-setup/:
   mode       installing | internet | error | finishing
   stages     one line per step started: "<step-id> <unix-time>"
-  inet-email, inet-connect, inet-clock   waiting | running | done | failed | skipped
   online     exists while the Pi has internet
   deadline   unix time when the internet wait gives up
-  error      the step that failed
-and /var/log/salah-setup.log for package counts and the latest lines.
+  error      the step that failed (shown as a small code)
+and /var/log/salah-setup.log for apt's package counts.
 
-  screen.py                 run on the Pi (redraws every second)
-  screen.py --demo MODE OUT render a sample PNG (installing|internet|error|finishing)
+  screen.py                         run on the Pi (about 12 frames a second)
+  screen.py --demo MODE OUT.png     one sample frame
+  screen.py --video MODE DIR SECS   numbered sample frames, for a preview video
 """
-import os, re, sys, time, json, shlex, math, glob
+import os, re, sys, time, math, shlex
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -26,46 +27,45 @@ RUN = "/run/salah-setup"
 LOG = "/var/log/salah-setup.log"
 ENV = os.environ.get("SALAH_ENV", "/run/salah-setup/screen.env")
 W, H = 1920, 1080
+FPS = 12
 
-# Salah-e-Waqt app theme (lib/theme/app_colors.dart): slate background, gold accent, white text
+# Salah-e-Waqt app theme (lib/theme/app_colors.dart): slate gradient, gold accent, white text
 BG_TOP = (42, 45, 62); BG_BOTTOM = (33, 35, 48)          # #2A2D3E -> #212330
-BG = (38, 40, 55)                                         # middle of the gradient
-def _mix(a, alpha):                                       # white at alpha over BG
-    return tuple(int(c + (255 - c) * alpha) for c in a)
+def _mix(alpha, base=(38, 40, 55)):                       # white at alpha over the background
+    return tuple(int(c + (255 - c) * alpha) for c in base)
 GOLD = (212, 175, 55)                                     # #D4AF37
-CREAM = (255, 255, 255); SOFT = _mix(BG, 0.80); MUTED = _mix(BG, 0.70); DIM = _mix(BG, 0.55)
-PANEL = _mix(BG, 0.08); ACTIVE = _mix(BG, 0.14); RING = _mix(BG, 0.20)
-RED = (229, 72, 77); REDBG = (74, 21, 24)
+GOLD_LIGHT = (240, 214, 130)
+WHITE = (255, 255, 255); SOFT = _mix(0.80); DIM = _mix(0.55); RING = _mix(0.20)
+RED = (229, 72, 77); INK = (28, 28, 30)
 
-# step id, label, rough seconds on a Pi 4 (used for the percentage and time left)
-STEPS = [
-    ("check",    "Check the card",                         15),
-    ("packages", "System packages (Chromium, WiFi)", 600),
-    ("clone",    "Copy display app",                       20),
-    ("python",   "Python packages",                        60),
-    ("mosque",   "Masjid settings",                        5),
-    ("network",  "Display WiFi (my-hotspot)",              30),
-    ("security", "Security",                               20),
-    ("rtc",      "Clock module",                           20),
-    ("kiosk",    "Kiosk screen",                           40),
-    ("tv",       "Lock to this TV",                        15),
-    ("internet", "Internet: email, Pi Connect, clock",     0),
-    ("restart",  "Restart",                                0),
+# install steps and rough seconds on a Pi 4 (only for the percentage)
+STEPS = [("check", 15), ("packages", 600), ("clone", 20), ("python", 60), ("mosque", 5),
+         ("network", 30), ("security", 20), ("rtc", 20), ("kiosk", 40), ("tv", 15),
+         ("internet", 0), ("restart", 0)]
+
+SLIDES = [
+    ("clock",   "Prayer times, always on time",
+                "Azan and Jamat for all five prayers and Jumu'ah, with a countdown to the next one."),
+    ("phone",   "Update timings from your phone",
+                "Change timings in the Salah-e-Waqt app. The display updates in seconds."),
+    ("moon",    "Ready for Ramadan and Eid",
+                "Sehri, Iftar and Taraweeh in Ramadan, and Eid namaz times when Eid comes."),
+    ("sun",     "Sunrise, Zawal and more",
+                "Sunrise, Zawal, Ishraq, Chasht and Tahajjud, worked out for your masjid."),
+    ("book",    "Hadith and the 99 Names of Allah",
+                "Shown on screen through the day."),
+    ("tv",      "Switches the TV on and off",
+                "The TV turns off at night and back on early in the morning, by itself."),
+    ("offline", "Works without internet",
+                "The display runs its own WiFi, and the clock module keeps the time."),
 ]
-IDS = [s[0] for s in STEPS]
-DETAIL = {
-    "check": "Checking the files on the card",
-    "packages": "Installing from the card. No internet needed",
-    "clone": "Copying the display app to the Pi",
-    "python": "Installing the display server's Python packages",
-    "network": "Setting up the my-hotspot WiFi for the app",
-    "security": "Turning off what the display doesn't need",
-    "rtc": "Looking for the DS3231 clock module",
-    "kiosk": "Setting up the full-screen timetable",
-    "mosque": "Saving the masjid name and location",
-    "tv": "Locking the display to this TV",
-}
+SLIDE_SECONDS = 8
+FADE = 0.7
 
+ICON_Y = 400          # centre of the icon
+TEXT_Y = 520          # top of the slide's title
+
+# ---------------------------------------------------------------- small helpers
 _fonts = {}
 def F(size, weight="Regular"):
     k = (size, weight)
@@ -92,120 +92,6 @@ def load_env():
             env[k.strip()] = v
     return env
 
-# ---------------------------------------------------------------- live facts
-ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-
-def log_lines(n=4000):
-    try:
-        with open(LOG, "rb") as f:
-            f.seek(0, 2); size = f.tell(); f.seek(max(0, size - 400000))
-            data = f.read().decode("utf-8", "replace")
-    except OSError:
-        return []
-    return [ANSI.sub("", l).rstrip() for l in data.splitlines()][-n:]
-
-def stage_times():
-    out = []
-    for line in read(os.path.join(RUN, "stages")).splitlines():
-        p = line.split()
-        if len(p) == 2 and p[0] in IDS:
-            out.append((p[0], float(p[1])))
-    return out
-
-def package_progress(lines):
-    """(done, total) for the apt step, from apt's own output."""
-    total = done = 0
-    for l in lines:
-        m = re.search(r"(\d+) upgraded, (\d+) newly installed", l)
-        if m:
-            total = int(m.group(1)) + int(m.group(2)); done = 0
-        elif l.startswith("Setting up "):
-            done += 1
-    return done, total
-
-def pip_progress(lines):
-    total = done = 0
-    for l in lines:
-        if "Processing ./" in l or "Processing /" in l or l.startswith("Collecting "):
-            total += 1
-        if l.startswith("Successfully installed"):
-            done = total = max(total, len(l.split()) - 2)
-    return done, total
-
-def tv_info():
-    for st in sorted(glob.glob("/sys/class/drm/card*-HDMI-A-*/status")):
-        if read(st) == "connected":
-            d = os.path.dirname(st)
-            port = "HDMI %d" % (int(d.rsplit("-", 1)[1]) - 1)
-            name = ""
-            try:
-                with open(os.path.join(d, "edid"), "rb") as f:
-                    e = f.read(128)
-                for i in (54, 72, 90, 108):
-                    if e[i:i + 3] == b"\0\0\0" and e[i + 3] == 0xFC:
-                        name = e[i + 5:i + 18].split(b"\n")[0].decode("ascii", "replace").strip()
-            except (OSError, IndexError):
-                pass
-            mode = (read(os.path.join(d, "modes")).splitlines() or [""])[0].replace("x", " × ")
-            return (name or "TV") + " · " + port, mode or "Connected"
-    return "Not detected", "Check the HDMI cable"
-
-def system_info(env):
-    model = read("/proc/device-tree/model").replace("\0", "")
-    m = re.search(r"Raspberry Pi (\d+)", model)
-    short = ("Pi %s" % m.group(1)) if m else (model or "Raspberry Pi")
-    mem = re.search(r"MemTotal:\s+(\d+)", read("/proc/meminfo"))
-    if mem:
-        gb = int(mem.group(1)) / 1048576
-        short += " · %d GB" % max(1, round(gb))
-    temp = read("/sys/class/thermal/thermal_zone0/temp")
-    t = (" · %d °C" % (int(temp) // 1000)) if temp.isdigit() else ""
-    return short, "Pi OS Lite, April 2026" + t
-
-def rtc_info(started_rtc, finished_rtc):
-    if not finished_rtc:
-        return "Checked at step 8", "Keeps time without internet"
-    if os.path.exists("/dev/rtc0") or os.path.exists("/dev/rtc"):
-        return "Found (DS3231)", "Keeps time without internet"
-    return "Not connected", "Time comes from the internet"
-
-# ---------------------------------------------------------------- drawing
-def check_icon(d, x, y, r=15):
-    d.ellipse([x, y, x + 2 * r, y + 2 * r], fill=GOLD)
-    s = r / 15
-    d.line([(x + 9 * s, y + 15.5 * s), (x + 13 * s, y + 19.5 * s), (x + 21 * s, y + 10.5 * s)],
-           fill=BG, width=max(3, int(3 * s)), joint="curve")
-
-def spin_icon(d, x, y, r=15, phase=0):
-    d.ellipse([x + 2, y + 2, x + 2 * r - 2, y + 2 * r - 2], outline=RING, width=4)
-    a = (phase * 90) % 360
-    d.arc([x + 2, y + 2, x + 2 * r - 2, y + 2 * r - 2], a - 90, a, fill=GOLD, width=4)
-
-def ring_icon(d, x, y, r=15):
-    d.ellipse([x + 2, y + 2, x + 2 * r - 2, y + 2 * r - 2], outline=RING, width=3)
-
-def cross_icon(d, x, y, r=15):
-    d.ellipse([x, y, x + 2 * r, y + 2 * r], fill=RED)
-    s = r / 15
-    d.line([(x + 10 * s, y + 10 * s), (x + 20 * s, y + 20 * s)], fill=CREAM, width=3)
-    d.line([(x + 20 * s, y + 10 * s), (x + 10 * s, y + 20 * s)], fill=CREAM, width=3)
-
-def warn_icon(d, x, y, col):
-    d.polygon([(x + 16, y + 3), (x + 31, y + 29), (x + 1, y + 29)], outline=col, width=3)
-    d.line([(x + 16, y + 12), (x + 16, y + 20)], fill=col, width=3)
-    d.ellipse([x + 14, y + 23, x + 18, y + 27], fill=col)
-
-def text(d, xy, s, size, weight="Regular", fill=CREAM, anchor="la"):
-    d.text(xy, s, font=F(size, weight), fill=fill, anchor=anchor)
-
-def fit(s, size, weight, width):
-    f = F(size, weight)
-    if f.getlength(s) <= width:
-        return s
-    while s and f.getlength(s + "…") > width:
-        s = s[:-1]
-    return s + "…"
-
 def wrap(s, size, weight, width):
     f = F(size, weight); out = []; line = ""
     for w in s.split():
@@ -218,241 +104,278 @@ def wrap(s, size, weight, width):
         out.append(line)
     return out
 
-def header(d, im, env, now, kicker):
+def ease_out(x):
+    x = max(0.0, min(1.0, x))
+    return 1 - (1 - x) ** 3
+
+def back_out(x):          # overshoots a little, then settles
+    x = max(0.0, min(1.0, x)); c = 1.70158
+    return 1 + (c + 1) * (x - 1) ** 3 + c * (x - 1) ** 2
+
+def with_alpha(layer, a):
+    """Same RGBA layer at a fraction of its opacity."""
+    if a >= 0.999:
+        return layer
+    out = layer.copy()
+    out.putalpha(layer.getchannel("A").point(lambda v: int(v * a)))
+    return out
+
+# ---------------------------------------------------------------- what's happening
+def stage_times():
+    out = []
+    ids = [s for s, _ in STEPS]
+    for line in read(os.path.join(RUN, "stages")).splitlines():
+        p = line.split()
+        if len(p) == 2 and p[0] in ids:
+            out.append((p[0], float(p[1])))
+    return out
+
+def package_progress():
+    """(done, total) for the apt step, from apt's own output in the log."""
     try:
-        logo = Image.open(os.path.join(HERE, "logo.png")).convert("RGBA")
-        logo.thumbnail((84, 106))
-        im.paste(logo, (72, 56 + (106 - logo.height) // 2), logo)
+        with open(LOG, "rb") as f:
+            f.seek(0, 2); size = f.tell(); f.seek(max(0, size - 600000))
+            data = f.read().decode("utf-8", "replace")
     except OSError:
-        pass
-    text(d, (184, 64), kicker.upper(), 20, "SemiBold", GOLD)
-    text(d, (184, 94), fit(env.get("MOSQUE_NAME", "Salah-e-Waqt display"), 44, "Bold", 1120), 44, "Bold")
-    place = env.get("MOSQUE_CITY", "")
-    try:
-        la, lo = float(env.get("MOSQUE_LAT", "")), float(env.get("MOSQUE_LON", ""))
-        place = place or "%.4f° %s, %.4f° %s" % (abs(la), "N" if la >= 0 else "S", abs(lo), "E" if lo >= 0 else "W")
-    except ValueError:
-        pass
-    loc = " · ".join(x for x in (env.get("MOSQUE_CODE", ""), place) if x)
-    text(d, (184, 150), loc, 22, "Regular", MUTED)
-    text(d, (W - 72, 60), time.strftime("%-I:%M %p", now), 64, "Bold", anchor="ra")
-    text(d, (W - 72, 140), time.strftime("%A, %-d %B %Y", now), 22, "Regular", MUTED, anchor="ra")
+        return 0, 0
+    total = done = 0
+    for l in data.splitlines():
+        m = re.search(r"(\d+) upgraded, (\d+) newly installed", l)
+        if m:
+            total = int(m.group(1)) + int(m.group(2)); done = 0
+        elif l.startswith("Setting up "):
+            done += 1
+    return done, total
 
-def footer(d, msg_bold, msg, color=GOLD, ink=BG):
-    y = H - 40 - 68
-    d.rounded_rectangle([72, y, W - 72, y + 68], 14, fill=color)
-    warn_icon(d, 100, y + 18, ink)
-    text(d, (150, y + 34), msg_bold, 26, "Bold", ink, anchor="lm")
-    x = 150 + F(26, "Bold").getlength(msg_bold) + 18
-    text(d, (x, y + 34), msg, 24, "Medium", ink, anchor="lm")
-
-def card(d, x, y, w, h, label, value, sub):
-    d.rounded_rectangle([x, y, x + w, y + h], 16, fill=PANEL)
-    text(d, (x + 28, y + 22), label.upper(), 18, "SemiBold", DIM)
-    text(d, (x + 28, y + 50), fit(value, 28, "SemiBold", w - 56), 28, "SemiBold")
-    text(d, (x + 28, y + 88), fit(sub, 20, "Regular", w - 56), 20, "Regular", MUTED)
-
-def fmt_dur(sec):
-    sec = int(max(0, sec))
-    if sec < 60:
-        return "0:%02d" % sec
-    if sec < 3600:
-        return "%d:%02d" % (sec // 60, sec % 60)
-    return "%d:%02d:%02d" % (sec // 3600, sec // 60 % 60, sec % 60)
-
-def mins(sec):
-    m = int(round(sec / 60))
-    return "under a minute" if m < 1 else ("1 min" if m == 1 else "%d min" % m)
-
-def draw_steps(d, times, now_t, phase, failed=None, x=72, y=232, w=700, h=700):
-    d.rounded_rectangle([x, y, x + w, y + h], 20, fill=PANEL)
-    text(d, (x + 36, y + 32), "STEPS", 20, "SemiBold", DIM)
-    started = dict(times)
-    order = [s for s, _ in times]
-    current = order[-1] if order else None
-    yy = y + 84
-    for i, (sid, label, _) in enumerate(STEPS):
-        st = "pending"
-        if sid in started:
-            st = "active" if sid == current else "done"
-        if failed and sid == failed:
-            st = "failed"
-        if st in ("active", "failed"):
-            d.rounded_rectangle([x + 22, yy, x + w - 22, yy + 46], 10, fill=REDBG if st == "failed" else ACTIVE)
-        ix, iy = x + 36, yy + 8
-        if st == "done":
-            check_icon(d, ix, iy)
-        elif st == "active":
-            spin_icon(d, ix, iy, phase=phase)
-        elif st == "failed":
-            cross_icon(d, ix, iy)
-        else:
-            ring_icon(d, ix, iy)
-        col = DIM if st == "pending" else CREAM
-        text(d, (x + 84, yy + 23), fit(label, 24, "Bold" if st in ("active", "failed") else "Medium", w - 230),
-             24, "Bold" if st in ("active", "failed") else "Medium", col, anchor="lm")
-        if st == "done":
-            nxt = order.index(sid) + 1
-            end = times[nxt][1] if nxt < len(times) else now_t
-            text(d, (x + w - 40, yy + 23), fmt_dur(end - started[sid]), 20, "Regular", DIM, anchor="rm")
-        elif st == "active":
-            text(d, (x + w - 40, yy + 23), fmt_dur(now_t - started[sid]), 20, "Regular", GOLD, anchor="rm")
-        yy += 50
-
-# Feature slides shown while installing, like an OS installer
-SLIDES = [
-    ("clock",   "Prayer times, always on time",
-                "Azan and Jamat for all five prayers and Jumu'ah, with a countdown to the next one."),
-    ("phone",   "Update timings from your phone",
-                "Change timings in the Salah-e-Waqt app. The display updates in seconds."),
-    ("moon",    "Ready for Ramadan and Eid",
-                "Sehri, Iftar and Taraweeh in Ramadan, and Eid namaz times when Eid comes."),
-    ("sun",     "Sunrise, Zawal and more",
-                "Sunrise, Zawal, Ishraq, Chasht and Tahajjud, worked out for your masjid."),
-    ("book",    "Hadith and the 99 Names of Allah",
-                "Shown on screen through the day."),
-    ("tv",      "Switches the TV on and off",
-                "The TV turns off at night and back on early in the morning, by itself."),
-    ("offline", "Works without internet",
-                "The display runs its own WiFi, and the clock module keeps the time."),
-]
-SLIDE_SECONDS = 8
-
-def slide_icon(d, kind, cx, cy, s=70):
-    """Simple gold line icons, drawn (no image files needed)."""
-    w = 7
-    if kind == "clock":
-        d.ellipse([cx - s, cy - s, cx + s, cy + s], outline=GOLD, width=w)
-        d.line([(cx, cy), (cx, cy - s * 0.6)], fill=GOLD, width=w)
-        d.line([(cx, cy), (cx + s * 0.45, cy + s * 0.2)], fill=GOLD, width=w)
-        d.ellipse([cx - 8, cy - 8, cx + 8, cy + 8], fill=GOLD)
-    elif kind == "phone":
-        d.rounded_rectangle([cx - s * 0.55, cy - s, cx + s * 0.55, cy + s], 18, outline=GOLD, width=w)
-        d.line([(cx - 14, cy + s * 0.75), (cx + 14, cy + s * 0.75)], fill=GOLD, width=w)
-    elif kind == "moon":
-        d.ellipse([cx - s, cy - s, cx + s, cy + s], fill=GOLD)
-        o = s * 0.45
-        d.ellipse([cx - s + o, cy - s - o * 0.35, cx + s + o, cy + s - o * 0.35], fill=bg_at(cy))
-    elif kind == "sun":
-        r = s * 0.45
-        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=GOLD, width=w)
-        for i in range(8):
-            a = i * math.pi / 4
-            d.line([(cx + math.cos(a) * s * 0.68, cy + math.sin(a) * s * 0.68),
-                    (cx + math.cos(a) * s, cy + math.sin(a) * s)], fill=GOLD, width=w)
-    elif kind == "book":
-        d.line([(cx, cy - s * 0.7), (cx, cy + s * 0.8)], fill=GOLD, width=w)
-        d.polygon([(cx, cy - s * 0.7), (cx - s, cy - s * 0.85), (cx - s, cy + s * 0.65), (cx, cy + s * 0.8)], outline=GOLD, width=w)
-        d.polygon([(cx, cy - s * 0.7), (cx + s, cy - s * 0.85), (cx + s, cy + s * 0.65), (cx, cy + s * 0.8)], outline=GOLD, width=w)
-    elif kind == "tv":
-        d.rounded_rectangle([cx - s, cy - s * 0.7, cx + s, cy + s * 0.5], 12, outline=GOLD, width=w)
-        d.line([(cx - s * 0.4, cy + s * 0.85), (cx + s * 0.4, cy + s * 0.85)], fill=GOLD, width=w)
-        d.line([(cx, cy + s * 0.5), (cx, cy + s * 0.85)], fill=GOLD, width=w)
-    elif kind == "offline":
-        for i, r in enumerate((s, s * 0.66, s * 0.33)):
-            d.arc([cx - r, cy - r + s * 0.4, cx + r, cy + r + s * 0.4], 225, 315, fill=GOLD, width=w)
-        d.ellipse([cx - 10, cy + s * 0.4 - 10, cx + 10, cy + s * 0.4 + 10], fill=GOLD)
-
-def progress_pct(times, lines, now_t):
-    """Overall install progress, 0-99, from the steps and apt's own counts."""
+def progress_pct(times, now_t, pkg):
     order = [s for s, _ in times]
     current = order[-1] if order else "check"
-    total_w = sum(s[2] for s in STEPS); done_w = 0.0
-    for sid, _, wt in STEPS:
+    total_w = sum(w for _, w in STEPS); done_w = 0.0
+    for sid, wt in STEPS:
         if sid == current:
             frac = 0.0
-            if sid == "packages":
-                n, t = package_progress(lines)
-                if t:
-                    frac = n / t
+            if sid == "packages" and pkg[1]:
+                frac = pkg[0] / pkg[1]
             if not frac:
                 frac = min(0.9, (now_t - dict(times).get(sid, now_t)) / max(1, wt))
             done_w += wt * frac
             break
         done_w += wt
-    return int(min(99, 100 * done_w / total_w))
+    return min(99.0, 100 * done_w / total_w)
 
-_bg = None
-def background():
-    """The app's vertical gradient, made once."""
-    global _bg
-    if _bg is None:
+# ---------------------------------------------------------------- icons (animated)
+def draw_icon(kind, t, s=70):
+    """A gold line icon on a transparent square, moving with time t (seconds)."""
+    S = 2 * s + 60
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    cx = cy = S // 2; w = 7
+    if kind == "clock":
+        d.ellipse([cx - s, cy - s, cx + s, cy + s], outline=GOLD, width=w)
+        for k in range(12):
+            a = k * math.pi / 6
+            r1 = s * (0.72 if k % 3 == 0 else 0.8)
+            d.line([(cx + math.cos(a) * r1, cy + math.sin(a) * r1),
+                    (cx + math.cos(a) * s * 0.88, cy + math.sin(a) * s * 0.88)], fill=GOLD, width=4)
+        am = t * 2 * math.pi / 4 - math.pi / 2          # minute hand: one turn in 4 s
+        ah = t * 2 * math.pi / 48 - math.pi / 2         # hour hand: 12 times slower
+        d.line([(cx, cy), (cx + math.cos(ah) * s * 0.42, cy + math.sin(ah) * s * 0.42)], fill=GOLD, width=w + 1)
+        d.line([(cx, cy), (cx + math.cos(am) * s * 0.62, cy + math.sin(am) * s * 0.62)], fill=GOLD, width=w - 2)
+        d.ellipse([cx - 9, cy - 9, cx + 9, cy + 9], fill=GOLD)
+    elif kind == "phone":
+        px = cx - 18
+        d.rounded_rectangle([px - s * 0.5, cy - s * 0.95, px + s * 0.5, cy + s * 0.95], 16, outline=GOLD, width=w)
+        d.line([(px - 12, cy + s * 0.72), (px + 12, cy + s * 0.72)], fill=GOLD, width=w)
+        for k in range(3):                               # waves going out to the display
+            ph = (t * 0.8 - k * 0.33) % 1.0
+            alpha = int(255 * (1 - ph))
+            r = s * (0.45 + 0.75 * ph)
+            d.arc([px + s * 0.25 - r, cy - s * 0.35 - r, px + s * 0.25 + r, cy - s * 0.35 + r],
+                  -60, 0, fill=GOLD + (alpha,), width=6)
+    elif kind == "moon":
+        d.ellipse([cx - s, cy - s, cx + s, cy + s], fill=GOLD)
+        o = s * 0.45
+        d.ellipse([cx - s + o, cy - s - o * 0.35, cx + s + o, cy + s - o * 0.35], fill=(0, 0, 0, 0))
+        for k, (sx, sy, sz) in enumerate([(0.72, -0.55, 16), (1.05, 0.1, 10), (0.55, 0.55, 8)]):
+            tw = 0.55 + 0.45 * math.sin(t * 3 + k * 2.1)  # twinkling stars
+            r = sz * tw; x = cx + s * sx; y = cy + s * sy
+            d.polygon([(x, y - r), (x + r * 0.28, y - r * 0.28), (x + r, y), (x + r * 0.28, y + r * 0.28),
+                       (x, y + r), (x - r * 0.28, y + r * 0.28), (x - r, y), (x - r * 0.28, y - r * 0.28)],
+                      fill=GOLD_LIGHT + (int(255 * tw),))
+    elif kind == "sun":
+        r = s * 0.42
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=GOLD, width=w)
+        rot = t * 0.6
+        for k in range(8):
+            a = k * math.pi / 4 + rot
+            L = s * (0.95 + 0.08 * math.sin(t * 3 + k))
+            d.line([(cx + math.cos(a) * s * 0.62, cy + math.sin(a) * s * 0.62),
+                    (cx + math.cos(a) * L, cy + math.sin(a) * L)], fill=GOLD, width=w)
+    elif kind == "book":
+        by = cy + 6 * math.sin(t * 2)                    # gently floats
+        d.line([(cx, by - s * 0.7), (cx, by + s * 0.8)], fill=GOLD, width=w)
+        d.polygon([(cx, by - s * 0.7), (cx - s, by - s * 0.85), (cx - s, by + s * 0.65), (cx, by + s * 0.8)],
+                  outline=GOLD, width=w)
+        d.polygon([(cx, by - s * 0.7), (cx + s, by - s * 0.85), (cx + s, by + s * 0.65), (cx, by + s * 0.8)],
+                  outline=GOLD, width=w)
+        for k in range(3):
+            yy = by - s * 0.35 + k * s * 0.32
+            d.line([(cx - s * 0.75, yy - 4), (cx - s * 0.2, yy)], fill=GOLD, width=4)
+            d.line([(cx + s * 0.2, yy), (cx + s * 0.75, yy - 4)], fill=GOLD, width=4)
+    elif kind == "tv":
+        on = 0.5 + 0.5 * math.sin(t * math.pi / 2)     # screen fades on and off
+        d.rounded_rectangle([cx - s * 0.9, cy - s * 0.62, cx + s * 0.9, cy + s * 0.48], 10,
+                            fill=GOLD + (int(150 * on),))
+        d.rounded_rectangle([cx - s, cy - s * 0.7, cx + s, cy + s * 0.55], 12, outline=GOLD, width=w)
+        d.line([(cx - s * 0.4, cy + s * 0.9), (cx + s * 0.4, cy + s * 0.9)], fill=GOLD, width=w)
+        d.line([(cx, cy + s * 0.55), (cx, cy + s * 0.9)], fill=GOLD, width=w)
+    elif kind == "offline":
+        step = int(t * 2) % 5                            # dot, then each wave lights up
+        oy = cy + s * 0.45
+        d.ellipse([cx - 11, oy - 11, cx + 11, oy + 11], fill=GOLD)
+        for k, r in enumerate((s * 0.4, s * 0.72, s * 1.04)):
+            lit = step > k
+            d.arc([cx - r, oy - r, cx + r, oy + r], 225, 315, fill=GOLD if lit else RING + (255,), width=w)
+    return im
+
+def check_icon(t, s=70):
+    """Gold circle that pops in, then its tick draws itself."""
+    S = 2 * s + 40
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    c = S // 2; r = s * back_out(t / 0.5)
+    if r > 1:
+        d.ellipse([c - r, c - r, c + r, c + r], fill=GOLD)
+    p = ease_out((t - 0.35) / 0.4)
+    if p > 0:
+        pts = [(c - 32, c + 3), (c - 9, c + 26), (c + 35, c - 24)]
+        l1 = math.dist(pts[0], pts[1]); l2 = math.dist(pts[1], pts[2]); L = (l1 + l2) * p
+        if L <= l1:
+            q = L / l1; end = (pts[0][0] + (pts[1][0] - pts[0][0]) * q, pts[0][1] + (pts[1][1] - pts[0][1]) * q)
+            d.line([pts[0], end], fill=INK, width=13, joint="curve")
+        else:
+            q = (L - l1) / l2; end = (pts[1][0] + (pts[2][0] - pts[1][0]) * q, pts[1][1] + (pts[2][1] - pts[1][1]) * q)
+            d.line([pts[0], pts[1], end], fill=INK, width=13, joint="curve")
+    return im
+
+# ---------------------------------------------------------------- the scene
+class Scene:
+    def __init__(self, env):
+        self.env = env
+        self.shown_pct = 0.0
+        self.mode = None; self.mode_since = 0.0
+        self._slides = {}
+        self.base = self._base()
+
+    def _base(self):
         col = Image.new("RGB", (1, H))
         for y in range(H):
             t = y / (H - 1)
             col.putpixel((0, y), tuple(int(a + (b - a) * t) for a, b in zip(BG_TOP, BG_BOTTOM)))
-        _bg = col.resize((W, H))
-    return _bg.copy()
+        im = col.resize((W, H))
+        try:
+            logo = Image.open(os.path.join(HERE, "logo.png")).convert("RGBA")
+            logo = logo.resize((int(logo.width * 150 / logo.height), 150), Image.LANCZOS)
+            im.paste(logo, (W // 2 - logo.width // 2, 90), logo)
+        except OSError:
+            pass
+        return im
 
-def bg_at(y):
-    t = y / (H - 1)
-    return tuple(int(a + (b - a) * t) for a, b in zip(BG_TOP, BG_BOTTOM))
+    def slide_text(self, i):
+        """Title and description of slide i on a transparent layer (made once)."""
+        if i not in self._slides:
+            _, title, body = SLIDES[i]
+            lay = Image.new("RGBA", (1400, 200), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
+            d.text((700, 0), title, font=F(60, "Bold"), fill=WHITE, anchor="mt")
+            y = 92
+            for l in wrap(body, 32, "Regular", 1100):
+                d.text((700, y), l, font=F(32, "Regular"), fill=SOFT, anchor="mt"); y += 46
+            self._slides[i] = lay
+        return self._slides[i]
 
-def render(mode, env, now_t, phase, times, lines, facts, run):
-    im = background()
-    d = ImageDraw.Draw(im)
-    cx = W // 2
-    # logo, top centre
-    try:
-        logo = Image.open(os.path.join(HERE, "logo.png")).convert("RGBA")
-        logo = logo.resize((int(logo.width * 150 / logo.height), 150), Image.LANCZOS)
-        im.paste(logo, (cx - logo.width // 2, 90), logo)
-    except OSError:
-        pass
+    def slides(self, im, d, t):
+        n = len(SLIDES); i = int(t // SLIDE_SECONDS) % n; local = t % SLIDE_SECONDS
+        a_in = ease_out(local / FADE); a_out = ease_out((SLIDE_SECONDS - local) / FADE)
+        a = min(a_in, a_out); dy = int((1 - a_in) * 40 - (1 - a_out) * 30)
+        icon = with_alpha(draw_icon(SLIDES[i][0], t), a)
+        im.paste(icon, (W // 2 - icon.width // 2, ICON_Y - icon.height // 2 + dy), icon)
+        lay = with_alpha(self.slide_text(i), a)
+        im.paste(lay, (W // 2 - 700, TEXT_Y + dy), lay)
+        # dots: the current one stretches into a pill as the slide plays
+        gap = 30; x0 = W // 2 - (n - 1) * gap / 2 - 8
+        for k in range(n):
+            x = x0 + k * gap + (14 if k > i else 0)
+            if k == i:
+                w = 12 + 14 * ease_out(local / 0.4)
+                d.rounded_rectangle([x - 6, 754, x - 6 + w, 766], 6, fill=GOLD)
+            else:
+                d.ellipse([x - 6, 754, x + 6, 766], fill=RING)
 
-    if mode in ("installing", "internet"):
-        # feature slide
-        i = int(now_t // SLIDE_SECONDS) % len(SLIDES)
-        kind, title, body = SLIDES[i]
-        slide_icon(d, kind, cx, 400)
-        text(d, (cx, 530), title, 60, "Bold", anchor="mt")
-        yy = 620
-        for l in wrap(body, 32, "Regular", 1100):
-            text(d, (cx, yy), l, 32, "Regular", SOFT, anchor="mt"); yy += 46
-        for k in range(len(SLIDES)):   # dots
-            x = cx + (k - (len(SLIDES) - 1) / 2) * 30
-            d.ellipse([x - 6, 760 - 6, x + 6, 760 + 6], fill=GOLD if k == i else RING)
-
-    if mode == "installing":
-        pct = progress_pct(times, lines, now_t)
-        text(d, (cx, 860), "Setting up your display   %d%%" % pct, 34, "SemiBold", anchor="mt")
-        bw = 900; by = 920
-        d.rounded_rectangle([cx - bw // 2, by, cx + bw // 2, by + 10], 5, fill=RING)
-        fw = int(bw * pct / 100)
+    def progress(self, im, d, t, pct):
+        self.shown_pct += (pct - self.shown_pct) * 0.08     # glide towards the real value
+        p = self.shown_pct
+        label = "Setting up your display"
+        f = F(34, "SemiBold")
+        wl = f.getlength(label + "...")
+        x = W // 2 - (wl + 110) / 2
+        d.text((x, 860), label + "." * (int(t * 2) % 4), font=f, fill=WHITE)
+        d.text((x + wl + 110, 860), "%d%%" % p, font=f, fill=GOLD, anchor="ra")
+        bw = 900; bx = W // 2 - bw // 2; by = 922
+        d.rounded_rectangle([bx, by, bx + bw, by + 10], 5, fill=RING)
+        fw = int(bw * p / 100)
         if fw > 10:
-            d.rounded_rectangle([cx - bw // 2, by, cx - bw // 2 + fw, by + 10], 5, fill=GOLD)
-        text(d, (cx, 960), "Don't unplug the power. This takes about 20 minutes.", 26, "Regular", DIM, anchor="mt")
+            d.rounded_rectangle([bx, by, bx + fw, by + 10], 5, fill=GOLD)
+            sx = (t * 260) % (fw + 240) - 120           # a light sweeping along the bar
+            for k in range(-60, 61, 6):
+                xx = sx + k
+                if 5 <= xx <= fw - 5:
+                    a = 1 - abs(k) / 60
+                    col = tuple(int(g + (l - g) * a) for g, l in zip(GOLD, GOLD_LIGHT))
+                    d.line([(bx + xx, by + 1), (bx + xx, by + 9)], fill=col, width=6)
+        d.text((W // 2, 962), "Don't unplug the power. This takes about 20 minutes.",
+               font=F(26, "Regular"), fill=DIM, anchor="mt")
 
-    elif mode == "internet":
-        online = os.path.exists(os.path.join(run, "online"))
-        ssid = env.get("WIFI_SSID", "salah-e-waqt")
-        if online:
-            line = "Almost done. Sending the setup email..."
-        else:
-            line = "Almost done. Turn on the phone hotspot \u201c%s\u201d to send the setup email." % ssid
-        text(d, (cx, 860), line, 34, "SemiBold", anchor="mt")
-        dl = read(os.path.join(run, "deadline"))
-        left = max(0, float(dl) - now_t) if dl else 0
-        text(d, (cx, 920), "Open hotspot, no password, with mobile data. Carries on without it in %d:%02d."
-             % (left // 60, left % 60), 26, "Regular", DIM, anchor="mt")
-
-    elif mode == "error":
-        failed = read(os.path.join(run, "error")) or (times[-1][0] if times else "")
-        label = dict((s[0], s[1]) for s in STEPS).get(failed, failed)
-        d.ellipse([cx - 70, 380 - 70, cx + 70, 380 + 70], outline=RED, width=8)
-        d.line([(cx, 340), (cx, 395)], fill=RED, width=10)
-        d.ellipse([cx - 7, 412, cx + 7, 426], fill=RED)
-        text(d, (cx, 530), "Setup couldn't finish", 60, "Bold", anchor="mt")
-        text(d, (cx, 620), "Unplug the power for 5 seconds and plug it back in to try again.", 32, "Regular", SOFT, anchor="mt")
-        text(d, (cx, 920), "If it happens again, send a photo of this screen.   Code: %s" % (failed or "?"),
-             26, "Regular", DIM, anchor="mt")
-
-    else:  # finishing
-        d.ellipse([cx - 70, 380 - 70, cx + 70, 380 + 70], fill=GOLD)
-        d.line([(cx - 32, 383), (cx - 9, 406), (cx + 35, 356)], fill=(28, 28, 30), width=13, joint="curve")
-        text(d, (cx, 530), "Your display is ready", 60, "Bold", anchor="mt")
-        text(d, (cx, 620), "Restarting...", 32, "Regular", SOFT, anchor="mt")
-    return im
+    def frame(self, mode, t, now_t, times, pkg, run):
+        if mode != self.mode:
+            self.mode = mode; self.mode_since = t
+        im = self.base.copy(); d = ImageDraw.Draw(im)
+        if mode in ("installing", "internet"):
+            self.slides(im, d, t)
+        if mode == "installing":
+            self.progress(im, d, t, progress_pct(times, now_t, pkg))
+        elif mode == "internet":
+            ssid = self.env.get("WIFI_SSID", "salah-e-waqt")
+            online = os.path.exists(os.path.join(run, "online"))
+            line = ("Almost done. Sending the setup email" if online else
+                    "Almost done. Turn on the phone hotspot \u201c%s\u201d to send the setup email" % ssid)
+            f = F(34, "SemiBold")
+            d.text((W // 2 - f.getlength(line + "...") / 2, 860), line + "." * (int(t * 2) % 4), font=f, fill=WHITE)
+            dl = read(os.path.join(run, "deadline"))
+            left = max(0, float(dl) - now_t) if dl else 0
+            d.text((W // 2, 922), "Open hotspot, no password, with mobile data. Carries on without it in %d:%02d."
+                   % (left // 60, left % 60), font=F(26, "Regular"), fill=DIM, anchor="mt")
+        elif mode == "error":
+            failed = read(os.path.join(run, "error")) or (times[-1][0] if times else "")
+            cx = W // 2; pulse = 0.5 + 0.5 * math.sin(t * 2.5)
+            col = tuple(int(r + (255 - r) * 0.25 * pulse) for r in RED)
+            d.ellipse([cx - 70, ICON_Y - 70, cx + 70, ICON_Y + 70], outline=col, width=8)
+            d.line([(cx, ICON_Y - 40), (cx, ICON_Y + 15)], fill=col, width=10)
+            d.ellipse([cx - 7, ICON_Y + 32, cx + 7, ICON_Y + 46], fill=col)
+            d.text((cx, TEXT_Y + 10), "Setup couldn't finish", font=F(60, "Bold"), fill=WHITE, anchor="mt")
+            d.text((cx, TEXT_Y + 100), "Unplug the power for 5 seconds and plug it back in to try again.",
+                   font=F(32, "Regular"), fill=SOFT, anchor="mt")
+            d.text((cx, 922), "If it happens again, send a photo of this screen.   Code: %s" % (failed or "?"),
+                   font=F(26, "Regular"), fill=DIM, anchor="mt")
+        else:  # finishing
+            el = t - self.mode_since
+            ic = check_icon(el)
+            im.paste(ic, (W // 2 - ic.width // 2, ICON_Y - ic.height // 2), ic)
+            a = ease_out((el - 0.5) / 0.6); dy = int((1 - a) * 30)
+            lay = Image.new("RGBA", (1400, 160), (0, 0, 0, 0)); ld = ImageDraw.Draw(lay)
+            ld.text((700, 0), "Your display is ready", font=F(60, "Bold"), fill=WHITE, anchor="mt")
+            ld.text((700, 92), "Restarting" + "." * (int(t * 2) % 4), font=F(32, "Regular"), fill=SOFT, anchor="mt")
+            lay = with_alpha(lay, a)
+            im.paste(lay, (W // 2 - 700, TEXT_Y + 10 + dy), lay)
+        return im
 
 # ---------------------------------------------------------------- output
 class FB:
@@ -466,7 +389,7 @@ class FB:
     def show(self, im):
         if im.size != (self.w, self.h):
             im = im.resize((self.w, self.h), Image.BILINEAR)
-        if self.bpp == 16:   # RGB565, little-endian (the Pi's usual console format)
+        if self.bpp == 16:   # RGB565, little-endian
             from PIL import ImageChops
             r, g, b = im.convert("RGB").split()
             lo = ImageChops.add(g.point(lambda v: ((v >> 2) & 7) << 5), b.point(lambda v: v >> 3))
@@ -483,81 +406,65 @@ class FB:
             self.f.write(b"".join(raw[i * row:(i + 1) * row] + pad for i in range(self.h)))
         self.f.flush()
 
-def facts_for(env, times):
-    done = [s for s, _ in times]
-    return {
-        "tv": tv_info(),
-        "rtc": rtc_info("rtc" in done, len(done) > 1 and "rtc" in done[:-1]),
-        "system": system_info(env),
-        "app": env.get("APP_VERSION", "") or "—",
-        "written": ("Written " + env["CARD_WRITTEN"]) if env.get("CARD_WRITTEN") else "",
-    }
-
 def main():
     if len(sys.argv) >= 4 and sys.argv[1] == "--demo":
         return demo(sys.argv[2], sys.argv[3])
-    for p in ("/sys/class/graphics/fbcon/cursor_blink",):
-        try:
-            open(p, "w").write("0")
-        except OSError:
-            pass
-    fb = None
-    env = load_env(); phase = 0
+    if len(sys.argv) >= 5 and sys.argv[1] == "--video":
+        return video(sys.argv[2], sys.argv[3], float(sys.argv[4]))
+    try:
+        open("/sys/class/graphics/fbcon/cursor_blink", "w").write("0")
+    except OSError:
+        pass
+    scene = Scene(load_env()); fb = None
+    times, pkg, mode, last_poll = [], (0, 0), "installing", -9.0
+    start = time.monotonic()
     while True:
+        t0 = time.monotonic()
         try:
             if fb is None:
                 fb = FB()
-            times = stage_times()
-            mode = read(os.path.join(RUN, "mode"), "installing")
-            if mode == "installing" and not times:
-                times = [("check", time.time())]
-            lines = log_lines()
-            im = render(mode, env, time.time(), phase, times, lines, facts_for(env, times), RUN)
-            fb.show(im)
+            if t0 - last_poll >= 1.0:                    # setup state: once a second
+                times = stage_times() or [("check", time.time())]
+                pkg = package_progress()
+                mode = read(os.path.join(RUN, "mode"), "installing")
+                last_poll = t0
+            fb.show(scene.frame(mode, t0 - start, time.time(), times, pkg, RUN))
         except Exception as e:  # never die: the screen is only a helper
             sys.stderr.write("screen: %r\n" % (e,)); fb = None
-            time.sleep(4)
-        phase += 1
-        time.sleep(1)
+            time.sleep(3)
+        time.sleep(max(0.0, 1.0 / FPS - (time.monotonic() - t0)))
+
+def _sample(mode, run):
+    env = {"WIFI_SSID": "salah-e-waqt"}
+    now = time.time()
+    times = [("check", now - 600), ("packages", now - 588), ("clone", now - 290), ("python", now - 270)]
+    if mode == "internet":
+        open(os.path.join(run, "deadline"), "w").write(str(now + 872))
+    if mode == "error":
+        open(os.path.join(run, "error"), "w").write("packages")
+    return env, times, (0, 0)
 
 def demo(mode, out):
     import tempfile
     run = tempfile.mkdtemp()
-    env = {"MOSQUE_NAME": "Internal Testing Masjid, Jafar Nagar", "MOSQUE_LAT": "21.1702", "MOSQUE_LON": "79.0526",
-           "MOSQUE_CODE": "SW-NGP-85-2009", "APP_VERSION": "master · c73dd6a", "CARD_WRITTEN": "23 Dec, 11:35 AM",
-           "WIFI_SSID": "salah-e-waqt"}
-    t0 = time.mktime((2026, 12, 23, 11, 35, 0, 0, 0, -1))
-    seq = [("check", 0), ("packages", 12), ("clone", 303), ("python", 323)]
-    lines = ["36 upgraded, 289 newly installed, 0 to remove and 163 not upgraded."] + \
-            ["Setting up pkg%d ..." % i for i in range(289)] + \
-            ["Processing ./wheels/x.whl"] * 52 + ["Setting up python3-jwt (2.10.1-2) ...",
-                                                  "Processing triggers for man-db (2.13.1-1) ..."]
-    now = t0 + 7 * 60 + 40
-    facts = {"tv": ("SAMSUNG · HDMI 0", "1920 × 1080"), "rtc": ("Checked at step 8", "Keeps time without internet"),
-             "system": ("Pi 4 · 4 GB", "Pi OS Lite, April 2026 · 51 °C"), "app": env["APP_VERSION"],
-             "written": "Written " + env["CARD_WRITTEN"]}
-    if mode == "installing":
-        # pretend 31 of 52 python packages are done
-        times = [(s, t0 + o) for s, o in seq]
-    else:
-        seq = [(s, i * 60) for i, s in enumerate(IDS[:10])] + [("internet", 1200)]
-        times = [(s, t0 + o) for s, o in seq]
-        now = t0 + 1250
-    if mode == "internet":
-        open(os.path.join(run, "deadline"), "w").write(str(now + 872))
-        open(os.path.join(run, "inet-email"), "w").write("waiting")
-    if mode == "error":
-        times = [(s, t0 + o) for s, o in [("check", 0), ("packages", 12)]]
-        open(os.path.join(run, "error"), "w").write("packages")
-        lines = ["Unpacking chromium (131.0.6778.204-1~deb13u1) ...",
-                 "dpkg: error processing archive /opt/salah-offline/debs/chromium_131.deb (--unpack):",
-                 " cannot copy extracted data for './usr/lib/chromium/chromium' to '/usr/lib/chromium/chromium.dpkg-new': failed to write (No space left on device)",
-                 "Errors were encountered while processing:", " /opt/salah-offline/debs/chromium_131.deb",
-                 "E: Sub-process /usr/bin/dpkg returned an error code (1)", "✗ Package installation failed"]
-        now = t0 + 300
-    im = render(mode, env, now, 1, times, lines, facts, run)
-    im.save(out)
+    env, times, pkg = _sample(mode, run)
+    sc = Scene(env); sc.shown_pct = 62
+    sc.frame(mode, 0.0, time.time(), times, pkg, run)
+    sc.frame(mode, 3.0, time.time(), times, pkg, run).save(out)
     print("wrote", out)
+
+def video(mode, outdir, secs):
+    import tempfile
+    run = tempfile.mkdtemp(); os.makedirs(outdir, exist_ok=True)
+    env, times, pkg = _sample(mode, run)
+    sc = Scene(env); sc.shown_pct = 0 if mode == "installing" else 60
+    n = int(secs * FPS); t_start = time.time(); worst = 0
+    for k in range(n):
+        a = time.monotonic()
+        im = sc.frame(mode, k / FPS, t_start + k / FPS, times, pkg, run)
+        worst = max(worst, time.monotonic() - a)
+        im.save(os.path.join(outdir, "f%05d.png" % k), compress_level=1)
+    print("frames", n, "slowest frame %.0f ms" % (worst * 1000))
 
 if __name__ == "__main__":
     main()
