@@ -65,6 +65,10 @@ SLIDES = [
                 "The display turns off at night and back on early in the morning, by itself."),
     ("offline", "Works without internet",
                 "The display runs its own WiFi, and the clock module keeps the time."),
+    ("steps",   "What happens next",
+                "Turn on the phone hotspot \u201csalah-e-waqt\u201d when the screen asks|"
+                "Open the Salah-e-Waqt app and save your masjid's timings|"
+                "The display goes live with your timings"),
     ("qr",      "Get the Salah-e-Waqt app",
                 "Scan the code with your phone camera. Free on Android and iPhone."),
     ("pic:phone-01", "Your masjid's times on your phone",
@@ -179,6 +183,16 @@ def progress_pct(times, now_t, pkg):
             break
         done_w += wt
     return min(99.0, 100 * done_w / total_w)
+
+def time_left(times, now_t, pct):
+    """Seconds left, from how fast setup has really gone so far (None = too early to say)."""
+    if not times or pct < 5:
+        return None
+    elapsed = now_t - times[0][1]
+    if elapsed < 60:
+        return None
+    left = elapsed * (100 - pct) / pct
+    return max(30, min(left, 40 * 60))
 
 # ---------------------------------------------------------------- icons (animated)
 def draw_icon(kind, t, s=70):
@@ -365,17 +379,41 @@ class Scene:
         im = col.resize((W, H))
         try:
             logo = Image.open(os.path.join(HERE, "logo.png")).convert("RGBA")
-            logo = logo.resize((int(logo.width * 150 / logo.height), 150), Image.LANCZOS)
-            im.paste(logo, (W // 2 - logo.width // 2, 90), logo)
+            logo = logo.resize((int(logo.width * 120 / logo.height), 120), Image.LANCZOS)
+            im.paste(logo, (W // 2 - logo.width // 2, 48), logo)
         except OSError:
             pass
+        name = self.env.get("MOSQUE_NAME", "").strip()
+        d = ImageDraw.Draw(im)
+        hi = "Assalamu Alaikum"
+        if name:
+            f1, f2 = F(30, "SemiBold"), F(30, "Regular")
+            rest = ",  " + name
+            while f1.getlength(hi) + f2.getlength(rest) > 1500 and len(rest) > 10:
+                rest = rest[:-2].rstrip(" ,") + "\u2026"
+            x = W // 2 - (f1.getlength(hi) + f2.getlength(rest)) / 2
+            d.text((x, 186), hi, font=f1, fill=GOLD)
+            d.text((x + f1.getlength(hi), 186), rest, font=f2, fill=SOFT)
         return im
 
     def slide_text(self, i):
         """Title and description of slide i on a transparent layer (made once)."""
         if i not in self._slides:
             kind, title, body = SLIDES[i]
-            if kind.startswith("pic:") or kind == "qr":       # text on the right, left-aligned
+            if kind == "steps":                               # a title and numbered steps
+                lay = Image.new("RGBA", (1400, 420), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
+                d.text((700, 0), title, font=F(60, "Bold"), fill=WHITE, anchor="mt")
+                steps = body.split("|")
+                f = F(36, "Medium")
+                tw = max(f.getlength(x) for x in steps) + 90
+                x0 = 700 - tw / 2
+                for n, line in enumerate(steps):
+                    y = 130 + n * 95
+                    d.ellipse([x0, y, x0 + 60, y + 60], fill=GOLD)
+                    d.text((x0 + 30, y + 31), str(n + 1), font=F(34, "Bold"), fill=INK, anchor="mm")
+                    d.text((x0 + 90, y + 30), line, font=f, fill=WHITE, anchor="lm")
+                lay = lay.crop((0, 0, 1400, 130 + len(steps) * 95))
+            elif kind.startswith("pic:") or kind == "qr":       # text on the right, left-aligned
                 lay = Image.new("RGBA", (760, 420), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
                 y = 0
                 for l in wrap(title, 56, "Bold", 740):
@@ -440,6 +478,9 @@ class Scene:
             x0 = (W - (pic.width + 50 + tw)) // 2          # picture and text centred together
             im.paste(pic, (x0 - dx, 510 - pic.height // 2 + drift), pic)
             im.paste(lay, (x0 + pic.width + 50 + dx, 510 - lay.height // 2 + dy), lay)
+        elif kind == "steps":
+            lay = with_alpha(self.slide_text(i), a)
+            im.paste(lay, (W // 2 - 700, 500 - lay.height // 2 + dy), lay)
         else:
             icon = with_alpha(draw_icon(kind, t), a)
             im.paste(icon, (W // 2 - icon.width // 2, ICON_Y - icon.height // 2 + dy), icon)
@@ -461,7 +502,7 @@ class Scene:
                 im.paste(q, (W - 60 - q.width + 30, 800), q)
                 d.text((W - 125, 972), "Get the app", font=F(22, "Medium"), fill=SOFT, anchor="mt")
 
-    def progress(self, im, d, t, pct):
+    def progress(self, im, d, t, pct, left=None):
         self.shown_pct += (pct - self.shown_pct) * 0.08     # glide towards the real value
         p = self.shown_pct
         label = "Setting up your display"
@@ -482,8 +523,17 @@ class Scene:
                     a = 1 - abs(k) / 60
                     col = tuple(int(g + (l - g) * a) for g, l in zip(GOLD, GOLD_LIGHT))
                     d.line([(bx + xx, by + 1), (bx + xx, by + 9)], fill=col, width=6)
-        d.text((W // 2, 962), "Don't unplug the power. This takes about 20 minutes.",
-               font=F(26, "Regular"), fill=DIM, anchor="mt")
+        # change the minutes shown at most every 20 seconds, so the number doesn't flicker
+        if left is not None and (t - getattr(self, "_left_at", -99) > 20 or not hasattr(self, "_left")):
+            self._left, self._left_at = left, t
+        lf = getattr(self, "_left", None) if left is not None else None
+        if lf is None:
+            msg = "Don't unplug the power. This takes about 20 minutes."
+        elif lf < 90:
+            msg = "Don't unplug the power. About a minute left."
+        else:
+            msg = "Don't unplug the power. About %d minutes left." % round(lf / 60)
+        d.text((W // 2, 962), msg, font=F(26, "Regular"), fill=DIM, anchor="mt")
 
     def frame(self, mode, t, now_t, times, pkg, run):
         if mode != self.mode:
@@ -492,7 +542,8 @@ class Scene:
         if mode in ("installing", "internet"):
             self.slides(im, d, t)
         if mode == "installing":
-            self.progress(im, d, t, progress_pct(times, now_t, pkg))
+            pct = progress_pct(times, now_t, pkg)
+            self.progress(im, d, t, pct, time_left(times, now_t, pct))
         elif mode == "internet":
             ssid = self.env.get("WIFI_SSID", "salah-e-waqt")
             online = os.path.exists(os.path.join(run, "online"))
@@ -586,7 +637,8 @@ def main():
         time.sleep(max(0.0, 1.0 / FPS - (time.monotonic() - t0)))
 
 def _sample(mode, run):
-    env = {"WIFI_SSID": "salah-e-waqt"}
+    env = {"WIFI_SSID": "salah-e-waqt",
+           "MOSQUE_NAME": "Masjid and Madarsa Rahemania Talimul Quran Committee, Mahendra Nagar, Nagpur"}
     now = time.time()
     times = [("check", now - 600), ("packages", now - 588), ("clone", now - 290), ("python", now - 270)]
     if mode == "internet":
