@@ -293,156 +293,143 @@ def draw_steps(d, times, now_t, phase, failed=None, x=72, y=232, w=700, h=700):
             text(d, (x + w - 40, yy + 23), fmt_dur(now_t - started[sid]), 20, "Regular", GOLD, anchor="rm")
         yy += 50
 
+# Feature slides shown while installing, like an OS installer
+SLIDES = [
+    ("clock",   "Prayer times, always on time",
+                "Azan and Jamat for all five prayers and Jumu'ah, with a countdown to the next one."),
+    ("phone",   "Update timings from your phone",
+                "Change timings in the Salah-e-Waqt app. The display updates in seconds."),
+    ("moon",    "Ready for Ramadan and Eid",
+                "Sehri, Iftar and Taraweeh in Ramadan, and Eid namaz times when Eid comes."),
+    ("sun",     "Sunrise, Zawal and more",
+                "Sunrise, Zawal, Ishraq, Chasht and Tahajjud, worked out for your masjid."),
+    ("book",    "Hadith and the 99 Names of Allah",
+                "Shown on screen through the day."),
+    ("tv",      "Switches the TV on and off",
+                "The TV turns off at night and back on early in the morning, by itself."),
+    ("offline", "Works without internet",
+                "The display runs its own WiFi, and the clock module keeps the time."),
+]
+SLIDE_SECONDS = 8
+
+def slide_icon(d, kind, cx, cy, s=70):
+    """Simple gold line icons, drawn (no image files needed)."""
+    w = 7
+    if kind == "clock":
+        d.ellipse([cx - s, cy - s, cx + s, cy + s], outline=GOLD, width=w)
+        d.line([(cx, cy), (cx, cy - s * 0.6)], fill=GOLD, width=w)
+        d.line([(cx, cy), (cx + s * 0.45, cy + s * 0.2)], fill=GOLD, width=w)
+        d.ellipse([cx - 8, cy - 8, cx + 8, cy + 8], fill=GOLD)
+    elif kind == "phone":
+        d.rounded_rectangle([cx - s * 0.55, cy - s, cx + s * 0.55, cy + s], 18, outline=GOLD, width=w)
+        d.line([(cx - 14, cy + s * 0.75), (cx + 14, cy + s * 0.75)], fill=GOLD, width=w)
+    elif kind == "moon":
+        d.ellipse([cx - s, cy - s, cx + s, cy + s], fill=GOLD)
+        o = s * 0.45
+        d.ellipse([cx - s + o, cy - s - o * 0.35, cx + s + o, cy + s - o * 0.35], fill=BG)
+    elif kind == "sun":
+        r = s * 0.45
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=GOLD, width=w)
+        for i in range(8):
+            a = i * math.pi / 4
+            d.line([(cx + math.cos(a) * s * 0.68, cy + math.sin(a) * s * 0.68),
+                    (cx + math.cos(a) * s, cy + math.sin(a) * s)], fill=GOLD, width=w)
+    elif kind == "book":
+        d.line([(cx, cy - s * 0.7), (cx, cy + s * 0.8)], fill=GOLD, width=w)
+        d.polygon([(cx, cy - s * 0.7), (cx - s, cy - s * 0.85), (cx - s, cy + s * 0.65), (cx, cy + s * 0.8)], outline=GOLD, width=w)
+        d.polygon([(cx, cy - s * 0.7), (cx + s, cy - s * 0.85), (cx + s, cy + s * 0.65), (cx, cy + s * 0.8)], outline=GOLD, width=w)
+    elif kind == "tv":
+        d.rounded_rectangle([cx - s, cy - s * 0.7, cx + s, cy + s * 0.5], 12, outline=GOLD, width=w)
+        d.line([(cx - s * 0.4, cy + s * 0.85), (cx + s * 0.4, cy + s * 0.85)], fill=GOLD, width=w)
+        d.line([(cx, cy + s * 0.5), (cx, cy + s * 0.85)], fill=GOLD, width=w)
+    elif kind == "offline":
+        for i, r in enumerate((s, s * 0.66, s * 0.33)):
+            d.arc([cx - r, cy - r + s * 0.4, cx + r, cy + r + s * 0.4], 225, 315, fill=GOLD, width=w)
+        d.ellipse([cx - 10, cy + s * 0.4 - 10, cx + 10, cy + s * 0.4 + 10], fill=GOLD)
+
+def progress_pct(times, lines, now_t):
+    """Overall install progress, 0-99, from the steps and apt's own counts."""
+    order = [s for s, _ in times]
+    current = order[-1] if order else "check"
+    total_w = sum(s[2] for s in STEPS); done_w = 0.0
+    for sid, _, wt in STEPS:
+        if sid == current:
+            frac = 0.0
+            if sid == "packages":
+                n, t = package_progress(lines)
+                if t:
+                    frac = n / t
+            if not frac:
+                frac = min(0.9, (now_t - dict(times).get(sid, now_t)) / max(1, wt))
+            done_w += wt * frac
+            break
+        done_w += wt
+    return int(min(99, 100 * done_w / total_w))
+
 def render(mode, env, now_t, phase, times, lines, facts, run):
     im = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(im)
-    now = time.localtime(now_t)
-    order = [s for s, _ in times]
-    current = order[-1] if order else "check"
+    cx = W // 2
+    # logo, top centre
+    try:
+        logo = Image.open(os.path.join(HERE, "logo.png")).convert("RGBA")
+        logo = logo.resize((int(logo.width * 150 / logo.height), 150), Image.LANCZOS)
+        im.paste(logo, (cx - logo.width // 2, 90), logo)
+    except OSError:
+        pass
+
+    if mode in ("installing", "internet"):
+        # feature slide
+        i = int(now_t // SLIDE_SECONDS) % len(SLIDES)
+        kind, title, body = SLIDES[i]
+        slide_icon(d, kind, cx, 400)
+        text(d, (cx, 530), title, 60, "Bold", anchor="mt")
+        yy = 620
+        for l in wrap(body, 32, "Regular", 1100):
+            text(d, (cx, yy), l, 32, "Regular", SOFT, anchor="mt"); yy += 46
+        for k in range(len(SLIDES)):   # dots
+            x = cx + (k - (len(SLIDES) - 1) / 2) * 30
+            d.ellipse([x - 6, 760 - 6, x + 6, 760 + 6], fill=GOLD if k == i else RING)
 
     if mode == "installing":
-        header(d, im, env, now, "Display setup")
-        draw_steps(d, times, now_t, phase)
-        # progress
-        total_w = sum(s[2] for s in STEPS)
-        done_w = 0.0; sub = ""
-        for sid, _, wt in STEPS:
-            if sid == current:
-                frac = 0.0
-                if sid == "packages":
-                    n, t = package_progress(lines)
-                    if t:
-                        frac = n / t; sub = "Installed %d of %d packages from the card" % (n, t)
-                elif sid == "python":
-                    n, t = pip_progress(lines)
-                    if t:
-                        sub = "Installing %d packages from the card" % t
-                if not frac:
-                    el = now_t - dict(times).get(sid, now_t)
-                    frac = min(0.9, el / max(1, wt))
-                done_w += wt * frac
-                break
-            done_w += wt
-        pct = int(min(99, 100 * done_w / total_w))
-        start = times[0][1] if times else now_t
-        elapsed = now_t - start
-        left = (elapsed / done_w * (total_w - done_w)) if done_w > 30 else (total_w - done_w)
-        idx = IDS.index(current) if current in IDS else 0
-        x0, y0, w0 = 812, 232, W - 72 - 812
-        d.rounded_rectangle([x0, y0, x0 + w0, y0 + 248], 20, fill=PANEL)
-        text(d, (x0 + 48, y0 + 34), "Step %d of %d" % (idx + 1, len(STEPS)), 22, "SemiBold", GOLD)
-        title = dict((s[0], s[1]) for s in STEPS).get(current, "")
-        text(d, (x0 + 48, y0 + 68), fit(title, 52, "Bold", w0 - 380), 52, "Bold")
-        text(d, (x0 + w0 - 48, y0 + 26), "%d%%" % pct, 112, "ExtraBold", GOLD, anchor="ra")
-        by = y0 + 160
-        d.rounded_rectangle([x0 + 48, by, x0 + w0 - 48, by + 22], 11, fill=BG)
-        fw = int((w0 - 96) * pct / 100)
-        if fw > 22:
-            d.rounded_rectangle([x0 + 48, by, x0 + 48 + fw, by + 22], 11, fill=GOLD)
-        text(d, (x0 + 48, by + 44), fit(sub or DETAIL.get(current, ""), 24, "Regular", w0 - 560), 24, "Regular", MUTED)
-        text(d, (x0 + w0 - 48, by + 44), "%s so far · about %s left" % (mins(elapsed), mins(left)),
-             24, "Regular", MUTED, anchor="ra")
-        # cards
-        cw = (w0 - 40) // 3; ch = 128; cy = y0 + 248 + 32
-        cards = [("Internet", "Not needed now", "Installs from the card"),
-                 ("TV",) + facts["tv"], ("Clock module",) + facts["rtc"],
-                 ("Display app", facts["app"], facts["written"]),
-                 ("System",) + facts["system"],
-                 ("Display WiFi", "my-hotspot", "Starts when setup is done")]
-        for i, c in enumerate(cards):
-            card(d, x0 + (i % 3) * (cw + 20), cy + (i // 3) * (ch + 20), cw, ch, *c)
-        # latest lines
-        ly = cy + 2 * ch + 20 + 32; lh = 932 - ly
-        d.rounded_rectangle([x0, ly, x0 + w0, ly + lh], 16, fill=PANEL)
-        text(d, (x0 + 28, ly + 22), "LATEST", 18, "SemiBold", DIM)
-        recent = [l for l in lines if l.strip() and "##STAGE" not in l][-2:]
-        for i, l in enumerate(recent):
-            text(d, (x0 + 28, ly + 54 + i * 28), fit(l.strip(), 20, "Regular", w0 - 56), 20, "Regular",
-                 SOFT if i == len(recent) - 1 else DIM)
-        footer(d, "Do not unplug the power.", "The Pi restarts by itself once at the end. About 20 minutes in total.")
+        pct = progress_pct(times, lines, now_t)
+        text(d, (cx, 860), "Setting up your display   %d%%" % pct, 34, "SemiBold", anchor="mt")
+        bw = 900; by = 920
+        d.rounded_rectangle([cx - bw // 2, by, cx + bw // 2, by + 10], 5, fill=RING)
+        fw = int(bw * pct / 100)
+        if fw > 10:
+            d.rounded_rectangle([cx - bw // 2, by, cx - bw // 2 + fw, by + 10], 5, fill=GOLD)
+        text(d, (cx, 960), "Don't unplug the power. This takes about 20 minutes.", 26, "Regular", DIM, anchor="mt")
 
     elif mode == "internet":
-        header(d, im, env, now, "Display setup · Step 11 of 12")
-        check_icon(d, 72, 232, 28)
-        text(d, (148, 260), "Installed. Now connect the internet.", 56, "Bold", anchor="lm")
-        x0, y0 = 72, 324; lw = W - 144 - 640 - 40; bh = H - 40 - 68 - 36 - y0
-        d.rounded_rectangle([x0, y0, x0 + lw, y0 + bh], 20, fill=PANEL)
-        yy = y0 + 40
-        for l in wrap("Internet is needed only to send the setup email. Turn on your phone hotspot with these settings:", 28, "Regular", lw - 96):
-            text(d, (x0 + 48, yy), l, 28, "Regular", SOFT); yy += 40
-        yy += 30; gw = (lw - 96 - 40) // 3
-        for i, (k, v) in enumerate([("Hotspot name", env.get("WIFI_SSID", "salah-e-waqt")),
-                                    ("Password", "None (open)"), ("Mobile data", "On")]):
-            gx = x0 + 48 + i * (gw + 20)
-            d.rounded_rectangle([gx, yy, gx + gw, yy + 130], 16, fill=BG)
-            text(d, (gx + 28, yy + 26), k.upper(), 20, "SemiBold", DIM)
-            text(d, (gx + 28, yy + 62), fit(v, 40, "Bold", gw - 56), 40, "Bold", GOLD)
-        yy += 130 + 30
-        for l in ("Keep the phone within a few metres of the Pi.",
-                  "The Pi finds the hotspot by itself within about a minute."):
-            text(d, (x0 + 48, yy), l, 26, "Regular", SOFT); yy += 44
         online = os.path.exists(os.path.join(run, "online"))
-        sy = y0 + bh - 40 - 30
+        ssid = env.get("WIFI_SSID", "salah-e-waqt")
         if online:
-            check_icon(d, x0 + 48, sy, 14)
-            text(d, (x0 + 92, sy + 14), "Connected. Finishing the tasks on the right…", 24, "Regular", MUTED, anchor="lm")
+            line = "Almost done. Sending the setup email..."
         else:
-            spin_icon(d, x0 + 48, sy, 14, phase)
-            text(d, (x0 + 92, sy + 14), "Looking for %s…" % env.get("WIFI_SSID", "salah-e-waqt"), 24, "Regular", MUTED, anchor="lm")
-        # right column
-        rx = x0 + lw + 40; rw = 640
-        d.rounded_rectangle([rx, y0, rx + rw, y0 + 250], 20, fill=PANEL)
-        text(d, (rx + 36, y0 + 32), "WHEN INTERNET CONNECTS", 20, "SemiBold", DIM)
-        names = {"waiting": "Waiting", "running": "Working…", "done": "Done", "failed": "Failed", "skipped": "Skipped"}
-        for i, (k, label) in enumerate([("email", "Send setup email"), ("connect", "Sign in to Pi Connect"),
-                                        ("clock", "Set the exact time")]):
-            st = read(os.path.join(run, "inet-" + k), "waiting")
-            iy = y0 + 84 + i * 52
-            {"done": check_icon, "failed": cross_icon}.get(st, ring_icon)(d, rx + 36, iy) if st != "running" \
-                else spin_icon(d, rx + 36, iy, phase=phase)
-            text(d, (rx + 84, iy + 15), label, 26, "SemiBold", anchor="lm")
-            text(d, (rx + rw - 36, iy + 15), names.get(st, st), 22, "Regular",
-                 GOLD if st == "done" else (RED if st == "failed" else DIM), anchor="rm")
-        cy = y0 + 270; chh = bh - 270
-        d.rounded_rectangle([rx, cy, rx + rw, cy + chh], 20, fill=PANEL)
-        text(d, (rx + 36, cy + 32), "NO INTERNET?", 20, "SemiBold", DIM)
+            line = "Almost done. Turn on the phone hotspot \u201c%s\u201d to send the setup email." % ssid
+        text(d, (cx, 860), line, 34, "SemiBold", anchor="mt")
         dl = read(os.path.join(run, "deadline"))
         left = max(0, float(dl) - now_t) if dl else 0
-        text(d, (rx + 36, cy + 70), "%d:%02d" % (left // 60, left % 60), 72, "ExtraBold", GOLD)
-        yy = cy + 170
-        for l in wrap("Setup finishes anyway when this reaches zero. The email is sent later, the next time the display finds the %s hotspot."
-                      % env.get("WIFI_SSID", "salah-e-waqt"), 24, "Regular", rw - 72):
-            text(d, (rx + 36, yy), l, 24, "Regular", SOFT); yy += 34
-        footer(d, "Do not unplug the power.", "After this, the Pi restarts once and shows the TV checklist.")
+        text(d, (cx, 920), "Open hotspot, no password, with mobile data. Carries on without it in %d:%02d."
+             % (left // 60, left % 60), 26, "Regular", DIM, anchor="mt")
 
     elif mode == "error":
-        failed = read(os.path.join(run, "error")) or current
-        header(d, im, env, now, "Display setup · stopped")
-        draw_steps(d, times, now_t, phase, failed=failed)
-        x0, y0, w0 = 812, 232, W - 72 - 812
-        d.rounded_rectangle([x0, y0, x0 + w0, y0 + 200], 20, fill=REDBG)
+        failed = read(os.path.join(run, "error")) or (times[-1][0] if times else "")
         label = dict((s[0], s[1]) for s in STEPS).get(failed, failed)
-        text(d, (x0 + 48, y0 + 34), "SETUP STOPPED AT STEP %d" % (IDS.index(failed) + 1 if failed in IDS else 0), 22, "SemiBold", RED)
-        text(d, (x0 + 48, y0 + 70), fit(label, 52, "Bold", w0 - 96), 52, "Bold")
-        text(d, (x0 + 48, y0 + 146), "Send a photo of this screen. Setup tries again when the Pi restarts.", 26, "Regular", SOFT)
-        ly = y0 + 232; lh = 932 - ly
-        d.rounded_rectangle([x0, ly, x0 + w0, ly + lh], 16, fill=PANEL)
-        text(d, (x0 + 28, ly + 22), "LAST LINES OF THE LOG  (/var/log/salah-setup.log)", 18, "SemiBold", DIM)
-        recent = [l for l in lines if l.strip() and "##STAGE" not in l][-16:]
-        for i, l in enumerate(recent):
-            text(d, (x0 + 28, ly + 56 + i * 27), fit(l.strip(), 19, "Regular", w0 - 56), 19, "Regular", SOFT)
-        footer(d, "To try again:", "unplug the power for 5 seconds and plug it back in.", RED, CREAM)
+        d.ellipse([cx - 70, 380 - 70, cx + 70, 380 + 70], outline=RED, width=8)
+        d.line([(cx, 340), (cx, 395)], fill=RED, width=10)
+        d.ellipse([cx - 7, 412, cx + 7, 426], fill=RED)
+        text(d, (cx, 530), "Setup couldn't finish", 60, "Bold", anchor="mt")
+        text(d, (cx, 620), "Unplug the power for 5 seconds and plug it back in to try again.", 32, "Regular", SOFT, anchor="mt")
+        text(d, (cx, 920), "If it happens again, send a photo of this screen.   Code: %s" % (failed or "?"),
+             26, "Regular", DIM, anchor="mt")
 
     else:  # finishing
-        header(d, im, env, now, "Display setup · done")
-        cx, cy = W // 2, 430
-        d.ellipse([cx - 90, cy - 90, cx + 90, cy + 90], fill=GOLD)
-        d.line([(cx - 42, cy + 4), (cx - 12, cy + 34), (cx + 46, cy - 32)], fill=BG, width=16, joint="curve")
-        text(d, (cx, cy + 150), "Setup complete", 72, "Bold", anchor="mt")
-        text(d, (cx, cy + 250), "Restarting. Next the TV shows the checklist of TV settings.", 30, "Regular", SOFT, anchor="mt")
-        total = (now_t - times[0][1]) if times else 0
-        text(d, (cx, cy + 310), "Took %s" % mins(total), 26, "Regular", DIM, anchor="mt")
-        footer(d, "Do not unplug the power.", "The Pi is restarting.")
+        d.ellipse([cx - 70, 380 - 70, cx + 70, 380 + 70], fill=GOLD)
+        d.line([(cx - 32, 383), (cx - 9, 406), (cx + 35, 356)], fill=BG, width=13, joint="curve")
+        text(d, (cx, 530), "Your display is ready", 60, "Bold", anchor="mt")
+        text(d, (cx, 620), "Restarting...", 32, "Regular", SOFT, anchor="mt")
     return im
 
 # ---------------------------------------------------------------- output
