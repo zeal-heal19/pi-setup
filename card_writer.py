@@ -40,7 +40,7 @@ DEFAULT_SETTINGS = {
     "smtp_password": "",
     "smtp_receiver": "",
     "display_repo": os.path.expanduser("~/display-analysis/repo"),
-    "display_branch": "origin/feature/pi-os-lite-support",
+    "display_branch": "origin/master",
     "wifi_ssid": "salah-e-waqt",
     "wifi_country": "IN",
     "timezone": "Asia/Kolkata",
