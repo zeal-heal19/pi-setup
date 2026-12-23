@@ -27,9 +27,15 @@ LOG = "/var/log/salah-setup.log"
 ENV = os.environ.get("SALAH_ENV", "/run/salah-setup/screen.env")
 W, H = 1920, 1080
 
-BG = (11, 42, 26); PANEL = (17, 54, 34); ACTIVE = (27, 74, 48); RING = (61, 94, 74)
-GOLD = (220, 168, 25); CREAM = (248, 244, 232); SOFT = (212, 224, 214)
-MUTED = (185, 201, 189); DIM = (143, 168, 151); RED = (229, 72, 77); REDBG = (74, 21, 24)
+# Salah-e-Waqt app theme (lib/theme/app_colors.dart): slate background, gold accent, white text
+BG_TOP = (42, 45, 62); BG_BOTTOM = (33, 35, 48)          # #2A2D3E -> #212330
+BG = (38, 40, 55)                                         # middle of the gradient
+def _mix(a, alpha):                                       # white at alpha over BG
+    return tuple(int(c + (255 - c) * alpha) for c in a)
+GOLD = (212, 175, 55)                                     # #D4AF37
+CREAM = (255, 255, 255); SOFT = _mix(BG, 0.80); MUTED = _mix(BG, 0.70); DIM = _mix(BG, 0.55)
+PANEL = _mix(BG, 0.08); ACTIVE = _mix(BG, 0.14); RING = _mix(BG, 0.20)
+RED = (229, 72, 77); REDBG = (74, 21, 24)
 
 # step id, label, rough seconds on a Pi 4 (used for the percentage and time left)
 STEPS = [
@@ -326,7 +332,7 @@ def slide_icon(d, kind, cx, cy, s=70):
     elif kind == "moon":
         d.ellipse([cx - s, cy - s, cx + s, cy + s], fill=GOLD)
         o = s * 0.45
-        d.ellipse([cx - s + o, cy - s - o * 0.35, cx + s + o, cy + s - o * 0.35], fill=BG)
+        d.ellipse([cx - s + o, cy - s - o * 0.35, cx + s + o, cy + s - o * 0.35], fill=bg_at(cy))
     elif kind == "sun":
         r = s * 0.45
         d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=GOLD, width=w)
@@ -366,8 +372,24 @@ def progress_pct(times, lines, now_t):
         done_w += wt
     return int(min(99, 100 * done_w / total_w))
 
+_bg = None
+def background():
+    """The app's vertical gradient, made once."""
+    global _bg
+    if _bg is None:
+        col = Image.new("RGB", (1, H))
+        for y in range(H):
+            t = y / (H - 1)
+            col.putpixel((0, y), tuple(int(a + (b - a) * t) for a, b in zip(BG_TOP, BG_BOTTOM)))
+        _bg = col.resize((W, H))
+    return _bg.copy()
+
+def bg_at(y):
+    t = y / (H - 1)
+    return tuple(int(a + (b - a) * t) for a, b in zip(BG_TOP, BG_BOTTOM))
+
 def render(mode, env, now_t, phase, times, lines, facts, run):
-    im = Image.new("RGB", (W, H), BG)
+    im = background()
     d = ImageDraw.Draw(im)
     cx = W // 2
     # logo, top centre
@@ -427,7 +449,7 @@ def render(mode, env, now_t, phase, times, lines, facts, run):
 
     else:  # finishing
         d.ellipse([cx - 70, 380 - 70, cx + 70, 380 + 70], fill=GOLD)
-        d.line([(cx - 32, 383), (cx - 9, 406), (cx + 35, 356)], fill=BG, width=13, joint="curve")
+        d.line([(cx - 32, 383), (cx - 9, 406), (cx + 35, 356)], fill=(28, 28, 30), width=13, joint="curve")
         text(d, (cx, 530), "Your display is ready", 60, "Bold", anchor="mt")
         text(d, (cx, 620), "Restarting...", 32, "Regular", SOFT, anchor="mt")
     return im
