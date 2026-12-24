@@ -535,26 +535,66 @@ class Scene:
             msg = "Don't unplug the power. About %d minutes left." % round(lf / 60)
         d.text((W // 2, 962), msg, font=F(26, "Regular"), fill=DIM, anchor="mt")
 
+    def hotspot(self, im, d, t, now_t, run):
+        """Full screen: ask for the phone hotspot (no feature slides)."""
+        ssid = self.env.get("WIFI_SSID", "salah-e-waqt")
+        online = os.path.exists(os.path.join(run, "online"))
+        cx = W // 2
+        if online:
+            ic = check_icon(t - getattr(self, "_online_at", t))
+            if not hasattr(self, "_online_at"):
+                self._online_at = t
+            im.paste(ic, (cx - ic.width // 2, 360 - ic.height // 2), ic)
+            d.text((cx, 480), "Connected", font=F(64, "Bold"), fill=WHITE, anchor="mt")
+            f = F(34, "Regular"); line = "Sending the setup email"
+            d.text((cx - f.getlength(line + "...") / 2, 570), line + "." * (int(t * 2) % 4), font=f, fill=SOFT)
+            d.text((cx, 650), "Keep the hotspot on for a minute more.", font=F(30, "Regular"), fill=DIM, anchor="mt")
+            return
+        # phone with hotspot waves rising from it
+        py = 338                                             # top of the phone
+        d.rounded_rectangle([cx - 30, py, cx + 30, py + 100], 12, outline=GOLD, width=6)
+        d.line([(cx - 11, py + 84), (cx + 11, py + 84)], fill=GOLD, width=5)
+        for k in range(3):
+            phase = (t * 0.9 - k * 0.33) % 1.0               # each wave lights up in turn
+            a = 0.35 + 0.65 * max(0.0, math.sin(phase * math.pi))
+            col = tuple(int(c * a + b * (1 - a)) for c, b in zip(GOLD, BG_TOP))
+            r = 30 + k * 27
+            d.arc([cx - r, py - 8 - r, cx + r, py - 8 + r], 225, 315, fill=col, width=7)
+        d.text((cx, 480), "Turn on your phone hotspot", font=F(64, "Bold"), fill=WHITE, anchor="mt")
+        d.text((cx, 566), "The display needs internet for one minute to send its setup email.",
+               font=F(32, "Regular"), fill=SOFT, anchor="mt")
+        # the three settings, in cards
+        items = [("1", "Hotspot name", ssid), ("2", "Password", "None (open)"), ("3", "Mobile data", "On")]
+        cw, gap, ch, top = 470, 40, 170, 655
+        x0 = cx - (3 * cw + 2 * gap) // 2
+        for i, (n, label, value) in enumerate(items):
+            x = x0 + i * (cw + gap)
+            d.rounded_rectangle([x, top, x + cw, top + ch], 22, fill=_mix(0.06), outline=RING, width=2)
+            d.ellipse([x + 32, top + 32, x + 92, top + 92], fill=GOLD)
+            d.text((x + 62, top + 62), n, font=F(32, "Bold"), fill=INK, anchor="mm")
+            d.text((x + 116, top + 36), label, font=F(28, "Medium"), fill=SOFT)
+            vf = F(46, "Bold")
+            while vf.getlength(value) > cw - 64 and vf.size > 26:
+                vf = F(vf.size - 2, "Bold")
+            d.text((x + 32, top + 108), value, font=vf, fill=GOLD if i == 0 else WHITE)
+        dl = read(os.path.join(run, "deadline"))
+        left = max(0, float(dl) - now_t) if dl else 0
+        d.text((cx, 878), "The display connects by itself as soon as the hotspot is on.",
+               font=F(28, "Regular"), fill=SOFT, anchor="mt")
+        d.text((cx, 930), "No hotspot? Setup finishes without the email in %d:%02d."
+               % (left // 60, left % 60), font=F(26, "Regular"), fill=DIM, anchor="mt")
+
     def frame(self, mode, t, now_t, times, pkg, run):
         if mode != self.mode:
             self.mode = mode; self.mode_since = t
         im = self.base.copy(); d = ImageDraw.Draw(im)
-        if mode in ("installing", "internet"):
+        if mode == "installing":
             self.slides(im, d, t)
         if mode == "installing":
             pct = progress_pct(times, now_t, pkg)
             self.progress(im, d, t, pct, time_left(times, now_t, pct))
         elif mode == "internet":
-            ssid = self.env.get("WIFI_SSID", "salah-e-waqt")
-            online = os.path.exists(os.path.join(run, "online"))
-            line = ("Almost done. Sending the setup email" if online else
-                    "Almost done. Turn on the phone hotspot \u201c%s\u201d to send the setup email" % ssid)
-            f = F(34, "SemiBold")
-            d.text((W // 2 - f.getlength(line + "...") / 2, 860), line + "." * (int(t * 2) % 4), font=f, fill=WHITE)
-            dl = read(os.path.join(run, "deadline"))
-            left = max(0, float(dl) - now_t) if dl else 0
-            d.text((W // 2, 922), "Open hotspot, no password, with mobile data. Carries on without it in %d:%02d."
-                   % (left // 60, left % 60), font=F(26, "Regular"), fill=DIM, anchor="mt")
+            self.hotspot(im, d, t, now_t, run)
         elif mode == "error":
             failed = read(os.path.join(run, "error")) or (times[-1][0] if times else "")
             cx = W // 2; pulse = 0.5 + 0.5 * math.sin(t * 2.5)
