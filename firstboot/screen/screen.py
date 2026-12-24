@@ -608,6 +608,25 @@ class FB:
             self.f.write(b"".join(raw[i * row:(i + 1) * row] + pad for i in range(self.h)))
         self.f.flush()
 
+KDSETMODE, KD_TEXT, KD_GRAPHICS = 0x4B3A, 0x00, 0x01
+_tty = None
+
+def console_off(tty="/dev/tty1"):
+    """Stop the text console from drawing on the TV while the setup screen runs.
+
+    Boot messages, cloud-init and setup commands still print to tty1; in text
+    mode the console redraws them over our picture, which looks like blinking.
+    In graphics mode the console keeps its text but draws nothing. The mode
+    stays until the restart at the end of setup, so no text flashes in between.
+    """
+    global _tty
+    try:
+        import fcntl
+        _tty = os.open(tty, os.O_RDWR | os.O_NOCTTY)
+        fcntl.ioctl(_tty, KDSETMODE, KD_GRAPHICS)
+    except OSError as e:
+        sys.stderr.write("screen: console stays in text mode: %r\n" % (e,))
+
 def main():
     if len(sys.argv) >= 4 and sys.argv[1] == "--demo":
         return demo(sys.argv[2], sys.argv[3])
@@ -617,6 +636,7 @@ def main():
         open("/sys/class/graphics/fbcon/cursor_blink", "w").write("0")
     except OSError:
         pass
+    console_off()
     scene = Scene(load_env()); fb = None
     times, pkg, mode, last_poll = [], (0, 0), "installing", -9.0
     start = time.monotonic()

@@ -342,6 +342,11 @@ def user_data(settings):
         "",
         "ssh_pwauth: true",
         "",
+        "# keep cloud-init's messages in its log, off the TV",
+        "output:",
+        '  all: ">> /var/log/cloud-init-output.log"',
+        "no_ssh_fingerprints: true",
+        "",
         "runcmd:",
         "  - [ systemctl, enable, --now, ssh ]",
         "  - [ rfkill, unblock, wifi ]",
@@ -483,6 +488,10 @@ def write_card(dev, form, progress):
             cmdline_path = os.path.join(mnt, "cmdline.txt")
             cmdline = open(cmdline_path).read().strip()
             cmdline += f" ds=nocloud;i={instance} cfg80211.ieee80211_regdom={settings['wifi_country'].upper()}"
+            # a clean TV: no boot messages or blinking cursor behind the setup screen
+            for opt in ("quiet", "loglevel=3", "systemd.show_status=false", "vt.global_cursor_default=0"):
+                if opt not in cmdline.split():
+                    cmdline += " " + opt
             with open(cmdline_path, "w") as f:
                 f.write(cmdline + "\n")
             shutil.copytree(payload, os.path.join(mnt, "salah-setup"))
