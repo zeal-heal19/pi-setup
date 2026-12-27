@@ -315,7 +315,18 @@ def build_payload(data, settings, progress):
     return d, f"{ref} ({rev})"
 
 
-def user_data(settings):
+def hostname_for(mosque_code):
+    """A name of its own for each display (shown in Pi Connect), from the
+    masjid code: SW-MASJID-009 -> sw-masjid-009."""
+    h = re.sub(r"[^a-z0-9]+", "-", str(mosque_code).lower()).strip("-")
+    if not h or h == "sw":
+        return "mysystem"
+    if not h.startswith("sw-"):
+        h = "sw-" + h
+    return h[:63].rstrip("-")
+
+
+def user_data(settings, hostname="mysystem"):
     pw_hash = subprocess.run(["openssl", "passwd", "-6", "-stdin"], input=settings["pi_password"],
                              capture_output=True, text=True, check=True).stdout.strip()
     install = ("install -m 0755 /boot/firmware/salah-setup/salah-firstboot.sh /usr/local/sbin/salah-firstboot.sh"
@@ -326,7 +337,7 @@ def user_data(settings):
         "#cloud-config",
         "manage_resolv_conf: false",
         "",
-        'hostname: "mysystem"',
+        f'hostname: "{hostname}"',
         "manage_etc_hosts: true",
         "",
         f"timezone: {yaml_str(settings['timezone'])}",
@@ -480,7 +491,7 @@ def write_card(dev, form, progress):
                 raise CardError("The card's boot partition looks wrong after writing.")
             instance = f"salah-e-waqt-{int(time.time() * 1000)}"
             with open(os.path.join(mnt, "user-data"), "w") as f:
-                f.write(user_data(settings))
+                f.write(user_data(settings, hostname_for(data["mosque_code"])))
             with open(os.path.join(mnt, "network-config"), "w") as f:
                 f.write(network_config(settings))
             with open(os.path.join(mnt, "meta-data"), "w") as f:
