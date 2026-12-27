@@ -1,7 +1,12 @@
 [Unit]
 Description=Salah-e-Waqt hands-off display setup
-After=network-online.target cloud-final.service
-Wants=network-online.target
+# Runs on every boot until the setup has finished (then the marker file stops it).
+# No waiting for the network: the setup works from the card, and it waits for
+# the hotspot itself at the very end. Start before the login screen so a Pi
+# that was switched off mid-setup goes straight back into the setup.
+DefaultDependencies=yes
+After=local-fs.target
+Before=getty@tty1.service
 Conflicts=getty@tty1.service
 ConditionPathExists=!/var/lib/salah-setup.done
 

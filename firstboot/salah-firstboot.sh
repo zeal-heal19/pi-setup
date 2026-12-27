@@ -30,6 +30,7 @@ INTERNET_WAIT=${INTERNET_WAIT:-900}   # seconds to wait for the hotspot at the e
 if [ -d "$SRC" ]; then
     install -d -m 700 "$WORK"
     cp -a "$SRC/." "$WORK/"
+    sync   # the copy is safely on the card before the original is removed
     rm -rf "$SRC"
     sync
 fi
