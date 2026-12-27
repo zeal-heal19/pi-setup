@@ -922,9 +922,9 @@ sleep 4
 
 cd "$PROJECT_DIR"
 if [ "$ENABLE_LOGGING" = "true" ]; then
-    $HOME/myenv/bin/python -m http.server 8000 --directory "$PROJECT_DIR" >> "$LOGFILE" 2>&1 &
+    $HOME/myenv/bin/python -m http.server 8000 --bind 127.0.0.1 --directory "$PROJECT_DIR" >> "$LOGFILE" 2>&1 &
 else
-    $HOME/myenv/bin/python -m http.server 8000 --directory "$PROJECT_DIR" > /dev/null 2>&1 &
+    $HOME/myenv/bin/python -m http.server 8000 --bind 127.0.0.1 --directory "$PROJECT_DIR" > /dev/null 2>&1 &
 fi
 HTTP_PID=$!
 log "HTTP server started (PID: $HTTP_PID)"

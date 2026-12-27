@@ -280,7 +280,12 @@ def build_payload(data, settings, progress):
     subprocess.run(["git", "-C", repo, "fetch", "-q", "origin"], capture_output=True, timeout=120)
     ref = settings["display_branch"]
     rev = run(["git", "-C", repo, "rev-parse", "--short", ref]).strip()
-    run(["git", "-C", repo, "archive", "--format=tar.gz", "-o", os.path.join(d, "app.tar.gz"), ref])
+    # Same version number the app-carried updates use, so the display knows
+    # which updates are newer than what this card installs.
+    day = run(["git", "-C", repo, "show", "-s", "--format=%cd", "--date=format:%Y.%m.%d", ref]).strip()
+    count = run(["git", "-C", repo, "rev-list", "--count", ref]).strip()
+    run(["git", "-C", repo, "archive", "--format=tar.gz", f"--add-virtual-file=VERSION:{day}-{count}\n",
+         "-o", os.path.join(d, "app.tar.gz"), ref])
     shutil.copy(os.path.join(HERE, "pi-setup.sh"), d)
     shutil.copy(os.path.join(HERE, "firstboot", "salah-firstboot.sh"), d)
     shutil.copy(os.path.join(HERE, "firstboot", "salah-firstboot.service"), d)
