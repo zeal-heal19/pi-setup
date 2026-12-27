@@ -96,6 +96,8 @@ bash "$WORK/offline-apt.sh" on "$OFFLINE_DIR"
 # everything starts properly after the final restart.
 printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d; chmod 755 /usr/sbin/policy-rc.d
 trap 'rm -f /usr/sbin/policy-rc.d' EXIT
+# If the Pi was restarted in the middle of an install, finish that install first
+DEBIAN_FRONTEND=noninteractive dpkg --configure -a >> "$LOG" 2>&1 || true
 apt-get update >> "$LOG" 2>&1 || fail "could not read the packages on the card"
 DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-pil >> "$LOG" 2>&1 || true
 screen_start
