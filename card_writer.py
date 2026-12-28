@@ -12,6 +12,7 @@ xz, openssl, git.
 """
 import json
 import os
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -235,6 +236,12 @@ def yaml_str(v):
     return json.dumps(str(v), ensure_ascii=False)   # JSON strings are valid YAML
 
 
+def recovery_code():
+    """Easy to read out on the phone: no 0/O or 1/I/L."""
+    abc = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+    return "-".join("".join(secrets.choice(abc) for _ in range(4)) for _ in range(3))
+
+
 def shell_env(values):
     return "".join(f"{k}={shlex.quote(str(v))}\n" for k, v in values.items())
 
@@ -311,9 +318,18 @@ def build_payload(data, settings, progress):
         "CARD_WRITTEN": time.strftime("%-d %b, %-I:%M %p", time.localtime(now)),
         "CARD_WRITTEN_EPOCH": str(int(now)),
         "OFFLINE_DIR": "/opt/salah-offline",
+        # This display's own recovery code (replaces the old shared master
+        # password); sent in the setup email.
+        "RECOVERY_CODE": recovery_code(),
     }
     with open(os.path.join(d, "setup.env"), "w") as f:
         f.write(shell_env(env))
+    # Key that opens encrypted display updates (root-only on the Pi)
+    bkey = os.path.expanduser(settings.get("bundle_key_file", "~/.config/salah-display-signing/bundle.key"))
+    if not os.path.isfile(bkey):
+        raise RuntimeError(f"No display update key at {bkey}")
+    shutil.copy(bkey, os.path.join(d, "bundle.key"))
+    os.chmod(os.path.join(d, "bundle.key"), 0o600)
     if data["connect_key"]:
         with open(os.path.join(d, "connect.key"), "w") as f:
             f.write(data["connect_key"] + "\n")
@@ -513,7 +529,7 @@ def write_card(dev, form, progress):
             shutil.copytree(payload, os.path.join(mnt, "salah-setup"))
             os.sync()
             # check what we wrote
-            need = ["user-data", "network-config", "meta-data", "salah-setup/setup.env",
+            need = ["user-data", "network-config", "meta-data", "salah-setup/setup.env", "salah-setup/bundle.key",
                     "salah-setup/app.tar.gz", "salah-setup/pi-setup.sh",
                     "salah-setup/salah-firstboot.sh", "salah-setup/salah-firstboot.service",
                     "salah-setup/offline-apt.sh", "salah-setup/salah-online-tasks.sh",

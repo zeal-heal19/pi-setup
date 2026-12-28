@@ -103,6 +103,12 @@ apt-get update >> "$LOG" 2>&1 || fail "could not read the packages on the card"
 DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-pil >> "$LOG" 2>&1 || true
 screen_start
 
+# key that opens encrypted display updates: root-only, never in the app folder
+if [ -f "$WORK/bundle.key" ]; then
+    install -d -m 700 -o root -g root /etc/salah-display
+    install -m 600 -o root -g root "$WORK/bundle.key" /etc/salah-display/bundle.key
+fi
+
 # ---------------------------------------------------------------- 2-10. main setup
 install -o pi -g pi -m 700 -d "$PIWORK"
 for f in pi-setup.sh setup.env app.tar.gz; do

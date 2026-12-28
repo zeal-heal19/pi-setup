@@ -1321,6 +1321,10 @@ with open(path, 'w') as f:
 print("users.json updated")
 EOFPY
         print_success "Admin credentials saved!"
+        if [ -n "${RECOVERY_CODE:-}" ]; then
+            ( umask 077; printf '%s\n' "$RECOVERY_CODE" > "$PROJECT_DIR/config/.recovery_code" )
+            print_success "Recovery code saved"
+        fi
     else
         print_warning "Admin username/password empty — users.json not updated"
     fi
@@ -1497,6 +1501,12 @@ try:
         mosque_code = d.get("mosque_code", "Unknown")
 except:
     pass
+recovery_code = "-"
+try:
+    with open(project_dir + "/config/.recovery_code") as f:
+        recovery_code = f.read().strip() or "-"
+except:
+    pass
 
 # Read pre-resized logo (160px, committed to repo — no Pillow needed)
 logo_bytes = None
@@ -1537,6 +1547,7 @@ html = """
             <tr><td style="color:#777;width:100px;">Name</td><td style="font-weight:bold;color:#222;">MOSQUE_NAME</td></tr>
             <tr><td style="color:#777;">Code</td><td>MOSQUE_CODE</td></tr>
             <tr><td style="color:#777;">Hostname</td><td>HOSTNAME</td></tr>
+            <tr><td style="color:#777;">Recovery code</td><td style="font-family:monospace;font-weight:bold;">RECOVERY_CODE</td></tr>
             <tr><td style="color:#777;">Setup Time</td><td>SETUP_TIME</td></tr>
           </table>
         </td></tr>
@@ -1646,7 +1657,7 @@ html = """
 </table>
 </body>
 </html>
-""".replace("MOSQUE_NAME", mosque_name).replace("MOSQUE_CODE", mosque_code).replace("HOSTNAME", hostname).replace("SETUP_TIME", setup_time)
+""".replace("MOSQUE_NAME", mosque_name).replace("MOSQUE_CODE", mosque_code).replace("HOSTNAME", hostname).replace("RECOVERY_CODE", recovery_code).replace("SETUP_TIME", setup_time)
 
 if os.environ.get("SALAH_AUTO") == "1":
     html = html.replace("Do this within 5 minutes of the kiosk starting &#8212; the app will block itself if not done.",
