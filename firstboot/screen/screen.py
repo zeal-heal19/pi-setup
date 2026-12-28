@@ -80,6 +80,48 @@ SLIDES = [
     ("pic:phone-04", "Directions to the masjid",
                 "Open the way to any masjid in Google Maps with one tap."),
 ]
+# Urdu for each slide above (same order): title, text. For "steps", the text
+# holds the steps split by "|". Drawn ahead of time into img/ur/ by
+# tools/urdu/render_urdu.py (the Pi may not be able to shape Urdu itself):
+# run it again after changing these lines.
+URDU = [
+    ("نماز کے اوقات، ہمیشہ وقت پر",
+     "پانچوں نمازوں اور جمعہ کی اذان اور جماعت، اگلی نماز تک باقی وقت کے ساتھ۔"),
+    ("پوری مسجد کے لیے بڑا اور صاف",
+     "چلتی گھڑی، ہر نماز کا وقت اور اگلی جماعت، آخری صف سے بھی آسانی سے پڑھیں۔"),
+    ("اپنے فون سے اوقات بدلیں",
+     "صلاۃ الوقت ایپ میں اوقات بدلیں۔ ڈسپلے چند سیکنڈ میں بدل جاتا ہے۔"),
+    ("رمضان اور عید کے لیے تیار",
+     "رمضان میں سحری، افطار اور تراویح، اور عید پر عید کی نماز کا وقت۔"),
+    ("ہجری تاریخ",
+     "اسلامی تاریخ انگریزی تاریخ کے ساتھ باری باری دکھائی جاتی ہے، اور مغرب پر بدلتی ہے۔"),
+    ("طلوعِ آفتاب، زوال اور مزید",
+     "طلوعِ آفتاب، زوال، اشراق، چاشت اور تہجد، آپ کی مسجد کے مقام کے مطابق۔"),
+    ("حدیث اور اللہ کے ۹۹ نام",
+     "دن بھر اسکرین پر دکھائے جاتے ہیں۔"),
+    ("اپنی پسند کا انداز چنیں",
+     "لائٹ یا ڈارک۔ ڈسپلے کی تھیم صلاۃ الوقت ایپ سے چنیں۔"),
+    ("ڈسپلے خود بند اور چالو ہوتا ہے",
+     "ڈسپلے رات کو بند ہو جاتا ہے اور صبح سویرے خود دوبارہ چالو ہو جاتا ہے۔"),
+    ("انٹرنیٹ کے بغیر چلتا ہے",
+     "ڈسپلے کا اپنا وائی فائی ہے، اور گھڑی کا ماڈیول وقت درست رکھتا ہے۔"),
+    ("آگے کیا ہوگا",
+     "جب اسکرین کہے تو فون کا ہاٹ اسپاٹ salah-e-waqt آن کریں|"
+     "صلاۃ الوقت ایپ کھولیں اور اپنی مسجد کے اوقات محفوظ کریں|"
+     "ڈسپلے آپ کے اوقات کے ساتھ چالو ہو جاتا ہے"),
+    ("صلاۃ الوقت ایپ حاصل کریں",
+     "فون کے کیمرے سے کوڈ اسکین کریں۔ اینڈرائیڈ اور آئی فون پر مفت۔"),
+    ("آپ کی مسجد کے اوقات آپ کے فون پر",
+     "اپنی مسجد کی اذان اور جماعت کے صحیح اوقات، آپ جہاں بھی ہوں۔"),
+    ("اپنے قریب مسجد تلاش کریں",
+     "نام سے تلاش کریں، یا اپنے سب سے قریب کی مساجد دیکھیں۔"),
+    ("ہر نماز پر وقت پر اذان",
+     "آپ کا فون آپ کی مسجد کے وقت پر اذان دیتا ہے، اور جماعت کا وقت دکھاتا ہے۔"),
+    ("مسجد تک راستہ",
+     "ایک ٹیپ میں کسی بھی مسجد کا راستہ گوگل میپس میں کھولیں۔"),
+]
+assert len(URDU) == len(SLIDES)
+
 SLIDE_SECONDS = 8
 FADE = 0.7
 
@@ -401,18 +443,29 @@ class Scene:
         if i not in self._slides:
             kind, title, body = SLIDES[i]
             if kind == "steps":                               # a title and numbered steps
-                lay = Image.new("RGBA", (1400, 420), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
+                lay = Image.new("RGBA", (1400, 700), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
                 d.text((700, 0), title, font=F(60, "Bold"), fill=WHITE, anchor="mt")
+                y = 74
+                u = self.urdu(i, "t")
+                if u:
+                    lay.paste(u, (700 - u.width // 2, y), u); y += u.height + 4
+                else:
+                    y += 46
                 steps = body.split("|")
                 f = F(36, "Medium")
                 tw = max(f.getlength(x) for x in steps) + 90
                 x0 = 700 - tw / 2
                 for n, line in enumerate(steps):
-                    y = 130 + n * 95
                     d.ellipse([x0, y, x0 + 60, y + 60], fill=GOLD)
                     d.text((x0 + 30, y + 31), str(n + 1), font=F(34, "Bold"), fill=INK, anchor="mm")
                     d.text((x0 + 90, y + 30), line, font=f, fill=WHITE, anchor="lm")
-                lay = lay.crop((0, 0, 1400, 130 + len(steps) * 95))
+                    u = self.urdu(i, str(n + 1))
+                    if u:                                     # Urdu under it, ending at the same right edge
+                        lay.paste(u, (int(x0 + 90 + f.getlength(line)) - u.width, y + 54), u)
+                        y += 62 + u.height
+                    else:
+                        y += 95
+                lay = lay.crop((0, 0, 1400, y))
             elif kind.startswith("pic:") or kind == "qr":       # text on the right, left-aligned
                 lay = Image.new("RGBA", (760, 420), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
                 y = 0
@@ -421,18 +474,44 @@ class Scene:
                 y += 18
                 for l in wrap(body, 32, "Regular", 700):
                     d.text((0, y), l, font=F(32, "Regular"), fill=SOFT); y += 46
+                ew = max([F(56, "Bold").getlength(l) for l in wrap(title, 56, "Bold", 740)] +
+                         [F(32, "Regular").getlength(l) for l in wrap(body, 32, "Regular", 700)])
+                for part in ("t", "b"):                         # Urdu, right edge with the English
+                    u = self.urdu(i, part)
+                    if u:
+                        y += 14 if part == "t" else 0
+                        rx = int(max(ew, u.width))
+                        if y + u.height > lay.height:
+                            big = Image.new("RGBA", (760, y + u.height + 120), (0, 0, 0, 0))
+                            big.paste(lay, (0, 0)); lay = big; d = ImageDraw.Draw(lay)
+                        lay.paste(u, (min(760, rx) - u.width, y), u); y += u.height
                 if kind == "qr":
                     d.text((0, y + 20), "salah-e-waqt-mobile.web.app/get", font=F(28, "Medium"), fill=GOLD)
                     y += 60
                 lay = lay.crop((0, 0, 760, y + 10))
             else:
-                lay = Image.new("RGBA", (1400, 200), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
+                lay = Image.new("RGBA", (1400, 520), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
                 d.text((700, 0), title, font=F(60, "Bold"), fill=WHITE, anchor="mt")
                 y = 92
-                for l in wrap(body, 32, "Regular", 1100):
+                for l in wrap(body, 32, "Regular", 1360):
                     d.text((700, y), l, font=F(32, "Regular"), fill=SOFT, anchor="mt"); y += 46
+                for part in ("t", "b"):
+                    u = self.urdu(i, part)
+                    if u:
+                        lay.paste(u, (700 - u.width // 2, y), u); y += u.height
+                lay = lay.crop((0, 0, 1400, y + 6))
             self._slides[i] = lay
         return self._slides[i]
+
+    def urdu(self, i, part):
+        """Pre-drawn Urdu line(s) for slide i: part "t" (title), "b" (text) or "1".."3" (a step)."""
+        k = ("ur", i, part)
+        if k not in self._slides:
+            try:
+                self._slides[k] = Image.open(os.path.join(HERE, "img", "ur", "s%02d-%s.png" % (i, part))).convert("RGBA")
+            except OSError:
+                self._slides[k] = None
+        return self._slides[k]
 
     def slide_picture(self, i):
         """The picture side of a picture slide (made once), centred in a 900 x 560 box."""
@@ -480,12 +559,16 @@ class Scene:
             im.paste(lay, (x0 + pic.width + 50 + dx, 510 - lay.height // 2 + dy), lay)
         elif kind == "steps":
             lay = with_alpha(self.slide_text(i), a)
-            im.paste(lay, (W // 2 - 700, 500 - lay.height // 2 + dy), lay)
+            im.paste(lay, (W // 2 - 700, max(236, 513 - lay.height // 2) + dy), lay)
         else:
             icon = with_alpha(draw_icon(kind, t), a)
-            im.paste(icon, (W // 2 - icon.width // 2, ICON_Y - icon.height // 2 + dy), icon)
             lay = with_alpha(self.slide_text(i), a)
-            im.paste(lay, (W // 2 - 700, TEXT_Y + dy), lay)
+            # icon and text centred together between the logo and the dots
+            gap = TEXT_Y - ICON_Y - icon.height // 2
+            gap = min(gap, 34)
+            top = max(240, (240 + 790) // 2 - (icon.height + gap + lay.height) // 2)
+            im.paste(icon, (W // 2 - icon.width // 2, top + dy), icon)
+            im.paste(lay, (W // 2 - 700, top + icon.height + gap + dy), lay)
         # dots: the current one stretches into a pill as the slide plays
         gap = 26; x0 = W // 2 - (n - 1) * gap / 2 - 8
         for k in range(n):
