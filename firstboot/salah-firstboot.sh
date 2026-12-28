@@ -22,7 +22,7 @@ DONE=/var/lib/salah-setup.done
 LATER=/var/lib/salah-later
 RUN=/run/salah-setup
 TTY=/dev/tty1
-INTERNET_WAIT=${INTERNET_WAIT:-900}   # seconds to wait for the hotspot at the end
+INTERNET_WAIT=${INTERNET_WAIT:-300}   # once online: seconds to retry a failing job before leaving it for later
 
 [ -f "$DONE" ] && exit 0
 
@@ -46,7 +46,7 @@ grep -E '^(MOSQUE_NAME|MOSQUE_CITY|MOSQUE_LAT|MOSQUE_LON|MOSQUE_CODE|APP_VERSION
 
 # ---------------------------------------------------------------- TV screen
 mkdir -p "$RUN"; : > "$RUN/stages"; echo installing > "$RUN/mode"
-rm -f "$RUN"/inet-* "$RUN/online" "$RUN/error" "$RUN/deadline" "$RUN/internet-final"
+rm -f "$RUN"/inet-* "$RUN/online" "$RUN/error" "$RUN/deadline" "$RUN/internet-final" "$RUN/wifi"
 LAST_STAGE=""
 mark() {   # mark <step-id>: this step starts now (the screen reads $RUN/stages)
     [ "$1" = "$LAST_STAGE" ] && return
@@ -235,11 +235,23 @@ systemctl daemon-reload
 systemctl enable salah-cec-check.timer >> "$LOG" 2>&1 || true
 
 echo internet > "$RUN/mode"
-DEADLINE=$(( $(date +%s) + INTERNET_WAIT )); echo "$DEADLINE" > "$RUN/deadline"
+# No time limit: setup does not finish until the hotspot gives internet.
+# Once online, a job that keeps failing (e.g. an expired Pi Connect key) gets
+# INTERNET_WAIT seconds, then it is left for salah-online-tasks.timer.
+GOT_ONLINE=""
 until /usr/local/sbin/salah-online-tasks.sh >> "$LOG" 2>&1; do
-    [ "$(date +%s)" -ge "$DEADLINE" ] && break
+    if [ -f "$RUN/online" ]; then
+        [ -n "$GOT_ONLINE" ] || GOT_ONLINE=$(date +%s)
+        [ $(( $(date +%s) - GOT_ONLINE )) -ge "$INTERNET_WAIT" ] && break
+        rm -f "$RUN/wifi"
+    elif nmcli -t -f active,ssid dev wifi 2>/dev/null | grep -qx "yes:${WIFI_SSID:-salah-e-waqt}"; then
+        echo joined > "$RUN/wifi"      # on the hotspot, but it has no internet
+    else
+        rm -f "$RUN/wifi"
+    fi
     sleep 10
 done
+rm -f "$RUN/wifi"
 # let the setup screen show the result ("All done" or what is left for later)
 touch "$RUN/internet-final"
 [ -f "$RUN/online" ] && sleep 8

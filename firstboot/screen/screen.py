@@ -10,7 +10,7 @@ It reads what the setup runner writes to /run/salah-setup/:
   mode       installing | internet | error | finishing
   stages     one line per step started: "<step-id> <unix-time>"
   online     exists while the Pi has internet
-  deadline   unix time when the internet wait gives up
+  wifi       "joined": on the hotspot but no internet yet
   error      the step that failed (shown as a small code)
 and /var/log/salah-setup.log for apt's package counts.
 
@@ -570,12 +570,21 @@ class Scene:
             while vf.getlength(value) > cw - 64 and vf.size > 26:
                 vf = F(vf.size - 2, "Bold")
             d.text((x + 32, top + 108), value, font=vf, fill=GOLD if i == 0 else WHITE)
-        dl = read(os.path.join(run, "deadline"))
-        left = max(0, float(dl) - now_t) if dl else 0
-        d.text((cx, 878), "The display connects by itself as soon as the hotspot is on.",
-               font=F(28, "Regular"), fill=SOFT, anchor="mt")
-        d.text((cx, 930), "No hotspot? Setup finishes without the email in %d:%02d."
-               % (left // 60, left % 60), font=F(26, "Regular"), fill=DIM, anchor="mt")
+        if read(os.path.join(run, "wifi")) == "joined":
+            # on the hotspot, but no internet comes through it
+            orange = (240, 160, 80)
+            bw, by = 1180, 872
+            d.rounded_rectangle([cx - bw // 2, by, cx + bw // 2, by + 100], 22,
+                                fill=_mix(0.05), outline=orange, width=3)
+            d.text((cx, by + 18), "Connected to \u201c%s\u201d, but there is no internet" % ssid,
+                   font=F(32, "Bold"), fill=orange, anchor="mt")
+            d.text((cx, by + 60), "Turn on mobile data on the phone. The display keeps trying by itself.",
+                   font=F(26, "Regular"), fill=SOFT, anchor="mt")
+        else:
+            d.text((cx, 878), "The display connects by itself as soon as the hotspot is on.",
+                   font=F(28, "Regular"), fill=SOFT, anchor="mt")
+            d.text((cx, 930), "Setup finishes only after the display gets internet.",
+                   font=F(26, "Regular"), fill=DIM, anchor="mt")
 
     def online_steps(self, im, d, t, run, ssid):
         """Hotspot is on: show each internet job (clock, email, Pi Connect) as it happens."""
