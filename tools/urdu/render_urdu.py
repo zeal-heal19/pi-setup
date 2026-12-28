@@ -37,9 +37,22 @@ def wrap(text, f, width):
             cur = t
     return lines + ([cur] if cur else [])
 
+def balanced(text, f, width):
+    """Wrap, then narrow the lines while the count stays the same, so the last line isn't a lone word."""
+    lines = wrap(text, f, width)
+    if len(lines) < 2:
+        return lines
+    best = lines
+    for w in range(width, width // 2, -10):
+        l2 = wrap(text, f, w)
+        if len(l2) != len(lines):
+            break
+        best = l2
+    return best
+
 def draw(text, size, weight, color, width, lh):
     f = font(size, weight)
-    lines = wrap(text, f, width)
+    lines = balanced(text, f, width)
     w = int(max(f.getlength(l, direction="rtl") for l in lines)) + 8
     im = Image.new("RGBA", (w, int(lh * len(lines)) + int(size * 0.9)), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
@@ -55,11 +68,11 @@ for f in glob.glob(os.path.join(out, "*.png")):
     os.remove(f)
 for i, ((kind, _t, _b), (title, body)) in enumerate(zip(screen.SLIDES, screen.URDU)):
     pic = kind.startswith("pic:") or kind == "qr"
+    # each Urdu slide stands alone, so its words are as big as the English ones
+    draw(title, 54, 700, screen.WHITE, 740 if pic else 1300, 104).save(os.path.join(out, "s%02d-t.png" % i))
     if kind == "steps":
-        draw(title, 36, 700, screen.GOLD_LIGHT, 1200, 72).save(os.path.join(out, "s%02d-t.png" % i))
         for n, step in enumerate(body.split("|")):
-            draw(step, 28, 400, screen.SOFT, 1000, 56).save(os.path.join(out, "s%02d-%d.png" % (i, n + 1)))
+            draw(step, 38, 500, screen.WHITE, 1100, 76).save(os.path.join(out, "s%02d-%d.png" % (i, n + 1)))
         continue
-    draw(title, 40, 700, screen.GOLD_LIGHT, 740 if pic else 1200, 80).save(os.path.join(out, "s%02d-t.png" % i))
-    draw(body, 30, 400, screen.SOFT, 760 if pic else 1400, 60).save(os.path.join(out, "s%02d-b.png" % i))
+    draw(body, 36, 400, screen.SOFT, 760 if pic else 1300, 74).save(os.path.join(out, "s%02d-b.png" % i))
 print("drew", len(glob.glob(os.path.join(out, "*.png"))), "pictures in", os.path.normpath(out))

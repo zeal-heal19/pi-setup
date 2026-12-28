@@ -122,7 +122,7 @@ URDU = [
 ]
 assert len(URDU) == len(SLIDES)
 
-SLIDE_SECONDS = 8
+SLIDE_SECONDS = 7          # each language; a feature shows 14 s in all
 FADE = 0.7
 
 ICON_Y = 400          # centre of the icon
@@ -438,70 +438,86 @@ class Scene:
             d.text((x + f1.getlength(hi), 186), rest, font=f2, fill=SOFT)
         return im
 
-    def slide_text(self, i):
+    def slide_text(self, i, lang="en"):
         """Title and description of slide i on a transparent layer (made once)."""
-        if i not in self._slides:
-            kind, title, body = SLIDES[i]
-            if kind == "steps":                               # a title and numbered steps
-                lay = Image.new("RGBA", (1400, 700), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
-                d.text((700, 0), title, font=F(60, "Bold"), fill=WHITE, anchor="mt")
-                y = 74
-                u = self.urdu(i, "t")
-                if u:
-                    lay.paste(u, (700 - u.width // 2, y), u); y += u.height + 4
-                else:
-                    y += 46
-                steps = body.split("|")
-                f = F(36, "Medium")
-                tw = max(f.getlength(x) for x in steps) + 90
-                x0 = 700 - tw / 2
-                for n, line in enumerate(steps):
-                    d.ellipse([x0, y, x0 + 60, y + 60], fill=GOLD)
-                    d.text((x0 + 30, y + 31), str(n + 1), font=F(34, "Bold"), fill=INK, anchor="mm")
-                    d.text((x0 + 90, y + 30), line, font=f, fill=WHITE, anchor="lm")
-                    u = self.urdu(i, str(n + 1))
-                    if u:                                     # Urdu under it, ending at the same right edge
-                        lay.paste(u, (int(x0 + 90 + f.getlength(line)) - u.width, y + 54), u)
-                        y += 62 + u.height
-                    else:
-                        y += 95
-                lay = lay.crop((0, 0, 1400, y))
-            elif kind.startswith("pic:") or kind == "qr":       # text on the right, left-aligned
-                lay = Image.new("RGBA", (760, 420), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
-                y = 0
-                for l in wrap(title, 56, "Bold", 740):
-                    d.text((0, y), l, font=F(56, "Bold"), fill=WHITE); y += 70
-                y += 18
-                for l in wrap(body, 32, "Regular", 700):
-                    d.text((0, y), l, font=F(32, "Regular"), fill=SOFT); y += 46
-                ew = max([F(56, "Bold").getlength(l) for l in wrap(title, 56, "Bold", 740)] +
-                         [F(32, "Regular").getlength(l) for l in wrap(body, 32, "Regular", 700)])
-                for part in ("t", "b"):                         # Urdu, right edge with the English
-                    u = self.urdu(i, part)
-                    if u:
-                        y += 14 if part == "t" else 0
-                        rx = int(max(ew, u.width))
-                        if y + u.height > lay.height:
-                            big = Image.new("RGBA", (760, y + u.height + 120), (0, 0, 0, 0))
-                            big.paste(lay, (0, 0)); lay = big; d = ImageDraw.Draw(lay)
-                        lay.paste(u, (min(760, rx) - u.width, y), u); y += u.height
-                if kind == "qr":
-                    d.text((0, y + 20), "salah-e-waqt-mobile.web.app/get", font=F(28, "Medium"), fill=GOLD)
-                    y += 60
-                lay = lay.crop((0, 0, 760, y + 10))
-            else:
-                lay = Image.new("RGBA", (1400, 520), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
-                d.text((700, 0), title, font=F(60, "Bold"), fill=WHITE, anchor="mt")
-                y = 92
-                for l in wrap(body, 32, "Regular", 1360):
-                    d.text((700, y), l, font=F(32, "Regular"), fill=SOFT, anchor="mt"); y += 46
-                for part in ("t", "b"):
-                    u = self.urdu(i, part)
-                    if u:
-                        lay.paste(u, (700 - u.width // 2, y), u); y += u.height
-                lay = lay.crop((0, 0, 1400, y + 6))
-            self._slides[i] = lay
-        return self._slides[i]
+        if (i, lang) in self._slides:
+            return self._slides[(i, lang)]
+        kind, title, body = SLIDES[i]
+        pic = kind.startswith("pic:") or kind == "qr"
+        if lang == "ur":
+            lay = self.urdu_text(i, kind, pic)
+        elif kind == "steps":                                 # a title and numbered steps
+            lay = Image.new("RGBA", (1400, 420), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
+            d.text((700, 0), title, font=F(60, "Bold"), fill=WHITE, anchor="mt")
+            steps = body.split("|")
+            f = F(36, "Medium")
+            tw = max(f.getlength(x) for x in steps) + 90
+            x0 = 700 - tw / 2
+            for n, line in enumerate(steps):
+                y = 130 + n * 95
+                d.ellipse([x0, y, x0 + 60, y + 60], fill=GOLD)
+                d.text((x0 + 30, y + 31), str(n + 1), font=F(34, "Bold"), fill=INK, anchor="mm")
+                d.text((x0 + 90, y + 30), line, font=f, fill=WHITE, anchor="lm")
+            lay = lay.crop((0, 0, 1400, 130 + len(steps) * 95))
+        elif pic:                                             # text on the right, left-aligned
+            lay = Image.new("RGBA", (760, 420), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
+            y = 0
+            for l in wrap(title, 56, "Bold", 740):
+                d.text((0, y), l, font=F(56, "Bold"), fill=WHITE); y += 70
+            y += 18
+            for l in wrap(body, 32, "Regular", 700):
+                d.text((0, y), l, font=F(32, "Regular"), fill=SOFT); y += 46
+            if kind == "qr":
+                d.text((0, y + 20), "salah-e-waqt-mobile.web.app/get", font=F(28, "Medium"), fill=GOLD)
+                y += 60
+            lay = lay.crop((0, 0, 760, y + 10))
+        else:
+            lay = Image.new("RGBA", (1400, 200), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
+            d.text((700, 0), title, font=F(60, "Bold"), fill=WHITE, anchor="mt")
+            y = 92
+            for l in wrap(body, 32, "Regular", 1100):
+                d.text((700, y), l, font=F(32, "Regular"), fill=SOFT, anchor="mt"); y += 46
+        self._slides[(i, lang)] = lay
+        return lay
+
+    def urdu_text(self, i, kind, pic):
+        """The Urdu slide's words, from the pictures drawn by tools/urdu/render_urdu.py (right to left)."""
+        t, b = self.urdu(i, "t"), self.urdu(i, "b")
+        if kind == "steps":
+            lay = Image.new("RGBA", (1400, 700), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
+            y = 0
+            if t:
+                lay.paste(t, (700 - t.width // 2, y), t); y += t.height + 24
+            rows = [self.urdu(i, str(n)) for n in (1, 2, 3)]
+            rows = [r for r in rows if r]
+            tw = max([r.width for r in rows] or [600]) + 90
+            xr = 700 + tw // 2                                 # numbers on the right, text to their left
+            for n, r in enumerate(rows):
+                h = max(70, r.height)
+                cy = y + h // 2
+                d.ellipse([xr - 60, cy - 30, xr, cy + 30], fill=GOLD)
+                d.text((xr - 30, cy + 1), str(n + 1), font=F(34, "Bold"), fill=INK, anchor="mm")
+                lay.paste(r, (xr - 90 - r.width, cy - r.height // 2), r)
+                y += h + 24
+            return lay.crop((0, 0, 1400, y))
+        if pic:                                               # text on the right, right-aligned
+            parts = [p for p in (t, b) if p]
+            en = self.slide_text(i, "en")
+            w = max([560, (en.getbbox() or (0, 0, 560))[2]] + [p.width for p in parts])
+            h = sum(p.height for p in parts) + 18 * (len(parts) - 1) + (70 if kind == "qr" else 0)
+            lay = Image.new("RGBA", (w, max(h, 1)), (0, 0, 0, 0)); y = 0
+            for p in parts:
+                lay.paste(p, (w - p.width, y), p); y += p.height + 18
+            if kind == "qr":
+                d = ImageDraw.Draw(lay)
+                d.text((w, y + 10), "salah-e-waqt-mobile.web.app/get", font=F(28, "Medium"), fill=GOLD, anchor="ra")
+            return lay
+        parts = [p for p in (t, b) if p]
+        h = sum(p.height for p in parts) + 14 * (len(parts) - 1)
+        lay = Image.new("RGBA", (1400, max(h, 1)), (0, 0, 0, 0)); y = 0
+        for p in parts:
+            lay.paste(p, (700 - p.width // 2, y), p); y += p.height + 14
+        return lay
 
     def urdu(self, i, part):
         """Pre-drawn Urdu line(s) for slide i: part "t" (title), "b" (text) or "1".."3" (a step)."""
@@ -543,38 +559,42 @@ class Scene:
         return box
 
     def slides(self, im, d, t):
-        n = len(SLIDES); i = int(t // SLIDE_SECONDS) % n; local = t % SLIDE_SECONDS
+        # every feature twice: first in English, then the same slide in Urdu
+        n = len(SLIDES); j = int(t // SLIDE_SECONDS) % (2 * n); local = t % SLIDE_SECONDS
+        i, lang = j // 2, ("ur" if j % 2 else "en")
         a_in = ease_out(local / FADE); a_out = ease_out((SLIDE_SECONDS - local) / FADE)
+        if lang == "ur":
+            a_in = 1.0                        # the picture stays; only the words change
+        if lang == "en":
+            a_out = 1.0
         a = min(a_in, a_out); dy = int((1 - a_in) * 40 - (1 - a_out) * 30)
+        # the words cross-fade between the two languages
+        wa = min(ease_out(local / FADE), ease_out((SLIDE_SECONDS - local) / FADE))
         kind = SLIDES[i][0]
+        lay = with_alpha(self.slide_text(i, lang), min(a, wa))
         if kind.startswith("pic:") or kind == "qr":
             dx = int((1 - a_in) * 60)
             pic = with_alpha(self.slide_picture(i), a)
-            # a slow drift so the picture never sits still
-            drift = int(math.sin(local / SLIDE_SECONDS * math.pi) * 8)
-            lay = with_alpha(self.slide_text(i), a)
-            tw = max(560, lay.getbbox()[2] if lay.getbbox() else 560)
+            ph = (local + (SLIDE_SECONDS if lang == "ur" else 0)) / (2 * SLIDE_SECONDS)
+            drift = int(math.sin(ph * math.pi) * 8)          # one slow drift over both languages
+            # same place for both languages, so the picture doesn't jump
+            tw = max(560, max((self.slide_text(i, l).getbbox() or (0, 0, 560))[2] for l in ("en", "ur")))
             x0 = (W - (pic.width + 50 + tw)) // 2          # picture and text centred together
             im.paste(pic, (x0 - dx, 510 - pic.height // 2 + drift), pic)
             im.paste(lay, (x0 + pic.width + 50 + dx, 510 - lay.height // 2 + dy), lay)
         elif kind == "steps":
-            lay = with_alpha(self.slide_text(i), a)
-            im.paste(lay, (W // 2 - 700, max(236, 513 - lay.height // 2) + dy), lay)
+            im.paste(lay, (W // 2 - 700, max(240, 500 - lay.height // 2) + dy), lay)
         else:
             icon = with_alpha(draw_icon(kind, t), a)
-            lay = with_alpha(self.slide_text(i), a)
-            # icon and text centred together between the logo and the dots
-            gap = TEXT_Y - ICON_Y - icon.height // 2
-            gap = min(gap, 34)
-            top = max(240, (240 + 790) // 2 - (icon.height + gap + lay.height) // 2)
-            im.paste(icon, (W // 2 - icon.width // 2, top + dy), icon)
-            im.paste(lay, (W // 2 - 700, top + icon.height + gap + dy), lay)
-        # dots: the current one stretches into a pill as the slide plays
+            im.paste(icon, (W // 2 - icon.width // 2, ICON_Y - icon.height // 2 + dy), icon)
+            im.paste(lay, (W // 2 - 700, TEXT_Y + dy), lay)
+        # dots: one per feature; the current one stretches into a pill over both languages
         gap = 26; x0 = W // 2 - (n - 1) * gap / 2 - 8
+        prog = (local + (SLIDE_SECONDS if lang == "ur" else 0)) / (2 * SLIDE_SECONDS)
         for k in range(n):
             x = x0 + k * gap + (14 if k > i else 0)
             if k == i:
-                w = 12 + 14 * ease_out(local / 0.4)
+                w = 12 + 14 * ease_out(prog / 0.2)
                 d.rounded_rectangle([x - 6, 804, x - 6 + w, 816], 6, fill=GOLD)
             else:
                 d.ellipse([x - 6, 804, x + 6, 816], fill=RING)
