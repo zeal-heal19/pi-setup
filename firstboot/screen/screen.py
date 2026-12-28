@@ -541,14 +541,7 @@ class Scene:
         online = os.path.exists(os.path.join(run, "online"))
         cx = W // 2
         if online:
-            ic = check_icon(t - getattr(self, "_online_at", t))
-            if not hasattr(self, "_online_at"):
-                self._online_at = t
-            im.paste(ic, (cx - ic.width // 2, 360 - ic.height // 2), ic)
-            d.text((cx, 480), "Connected", font=F(64, "Bold"), fill=WHITE, anchor="mt")
-            f = F(34, "Regular"); line = "Sending the setup email"
-            d.text((cx - f.getlength(line + "...") / 2, 570), line + "." * (int(t * 2) % 4), font=f, fill=SOFT)
-            d.text((cx, 650), "Keep the hotspot on for a minute more.", font=F(30, "Regular"), fill=DIM, anchor="mt")
+            self.online_steps(im, d, t, run, ssid)
             return
         # phone with hotspot waves rising from it
         py = 338                                             # top of the phone
@@ -583,6 +576,71 @@ class Scene:
                font=F(28, "Regular"), fill=SOFT, anchor="mt")
         d.text((cx, 930), "No hotspot? Setup finishes without the email in %d:%02d."
                % (left // 60, left % 60), font=F(26, "Regular"), fill=DIM, anchor="mt")
+
+    def online_steps(self, im, d, t, run, ssid):
+        """Hotspot is on: show each internet job (clock, email, Pi Connect) as it happens."""
+        cx = W // 2
+        if not hasattr(self, "_online_at"):
+            self._online_at = t
+        st = {k: read(os.path.join(run, "inet-" + k)) for k in ("clock", "email", "connect")}
+        rows = [("net", "done", "Connected to the hotspot \u201c%s\u201d" % ssid, None)]
+        rows.append(("clock", st["clock"] or "waiting", "Setting the exact time", "Time set"))
+        rows.append(("email", st["email"] or "waiting", "Sending the setup email", "Setup email sent"))
+        if st["connect"] != "skipped":
+            rows.append(("connect", st["connect"] or "waiting", "Connecting to Pi Connect", "Pi Connect ready"))
+        busy = [r for r in rows if r[1] in ("waiting", "running")]
+        all_done = not busy
+        # heading
+        if all_done:
+            ic = check_icon(t - getattr(self, "_done_at", t))
+            if not hasattr(self, "_done_at"):
+                self._done_at = t
+            im.paste(ic, (cx - ic.width // 2, 365 - ic.height // 2), ic)
+            d.text((cx, 455), "All done", font=F(64, "Bold"), fill=WHITE, anchor="mt")
+            d.text((cx, 538), "You can turn off the hotspot now.", font=F(34, "Regular"), fill=SOFT, anchor="mt")
+        else:
+            # wifi waves, gently pulsing
+            wy = 400
+            for k in range(3):
+                r = 34 + k * 30
+                a = 0.55 + 0.45 * math.sin(t * 3 - k * 0.6)
+                col = tuple(int(c * a + b_ * (1 - a)) for c, b_ in zip(GOLD, BG_TOP))
+                d.arc([cx - r, wy - r, cx + r, wy + r], 225, 315, fill=col, width=8)
+            d.ellipse([cx - 9, wy - 9, cx + 9, wy + 9], fill=GOLD)
+            d.text((cx, 455), "Connected to the internet", font=F(64, "Bold"), fill=WHITE, anchor="mt")
+            d.text((cx, 538), "Keep the hotspot on for a minute more.", font=F(34, "Regular"), fill=SOFT, anchor="mt")
+        # the jobs, one per line
+        top, rh, cw = 640, 76, 1000
+        x0 = cx - cw // 2
+        d.rounded_rectangle([x0 - 40, top - 26, x0 + cw + 40, top + rh * len(rows) + 6], 26,
+                            fill=_mix(0.05), outline=RING, width=2)
+        for i, (key, state, doing, done) in enumerate(rows):
+            y = top + i * rh + rh // 2 - 12
+            ix, iy, r = x0 + 26, y, 24
+            if state == "done":
+                d.ellipse([ix - r, iy - r, ix + r, iy + r], fill=GOLD)
+                d.line([(ix - 11, iy + 1), (ix - 3, iy + 9), (ix + 12, iy - 8)], fill=INK, width=6, joint="curve")
+                text, col = (done or doing), WHITE
+            elif state == "running":
+                d.ellipse([ix - r, iy - r, ix + r, iy + r], outline=RING, width=5)
+                a0 = (t * 360) % 360
+                d.arc([ix - r, iy - r, ix + r, iy + r], a0, a0 + 100, fill=GOLD, width=5)
+                text, col = doing + "." * (int(t * 2) % 4), WHITE
+            elif state == "failed":
+                orange = (240, 160, 80)
+                d.ellipse([ix - r, iy - r, ix + r, iy + r], outline=orange, width=5)
+                d.line([(ix, iy - 11), (ix, iy + 3)], fill=orange, width=5)
+                d.ellipse([ix - 3, iy + 8, ix + 3, iy + 14], fill=orange)
+                text, col = {"email": "Email not sent yet, it will be sent later",
+                             "connect": "Pi Connect not ready yet, it will try again later",
+                             "clock": "Time not set yet, it will try again later"}.get(key, doing), SOFT
+            else:
+                d.ellipse([ix - r, iy - r, ix + r, iy + r], outline=RING, width=4)
+                text, col = doing, DIM
+            d.text((x0 + 80, iy), text, font=F(36, "Medium" if state == "running" else "Regular"), fill=col, anchor="lm")
+        if all_done:
+            d.text((cx, top + rh * len(rows) + 40), "Next: the display restarts and shows the TV settings to check.",
+                   font=F(28, "Regular"), fill=DIM, anchor="mt")
 
     def frame(self, mode, t, now_t, times, pkg, run):
         if mode != self.mode:
