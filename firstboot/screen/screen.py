@@ -583,12 +583,17 @@ class Scene:
         if not hasattr(self, "_online_at"):
             self._online_at = t
         st = {k: read(os.path.join(run, "inet-" + k)) for k in ("clock", "email", "connect")}
+        # setup keeps retrying until it gives up: only then show a job as not done
+        final = os.path.exists(os.path.join(run, "internet-final"))
+        for k, v in st.items():
+            if v == "failed" and not final:
+                st[k] = "retry"
         rows = [("net", "done", "Connected to the hotspot \u201c%s\u201d" % ssid, None)]
         rows.append(("clock", st["clock"] or "waiting", "Setting the exact time", "Time set"))
         rows.append(("email", st["email"] or "waiting", "Sending the setup email", "Setup email sent"))
         if st["connect"] != "skipped":
             rows.append(("connect", st["connect"] or "waiting", "Connecting to Pi Connect", "Pi Connect ready"))
-        busy = [r for r in rows if r[1] in ("waiting", "running")]
+        busy = [r for r in rows if r[1] in ("waiting", "running", "retry")]
         all_done = not busy
         # heading
         if all_done:
@@ -621,10 +626,14 @@ class Scene:
                 d.ellipse([ix - r, iy - r, ix + r, iy + r], fill=GOLD)
                 d.line([(ix - 11, iy + 1), (ix - 3, iy + 9), (ix + 12, iy - 8)], fill=INK, width=6, joint="curve")
                 text, col = (done or doing), WHITE
-            elif state == "running":
+            elif state in ("running", "retry"):
                 d.ellipse([ix - r, iy - r, ix + r, iy + r], outline=RING, width=5)
                 a0 = (t * 360) % 360
                 d.arc([ix - r, iy - r, ix + r, iy + r], a0, a0 + 100, fill=GOLD, width=5)
+                if state == "retry":
+                    doing = {"clock": "Setting the exact time (trying again)",
+                             "email": "Sending the setup email (trying again)",
+                             "connect": "Connecting to Pi Connect (trying again)"}.get(key, doing)
                 text, col = doing + "." * (int(t * 2) % 4), WHITE
             elif state == "failed":
                 orange = (240, 160, 80)
@@ -637,7 +646,7 @@ class Scene:
             else:
                 d.ellipse([ix - r, iy - r, ix + r, iy + r], outline=RING, width=4)
                 text, col = doing, DIM
-            d.text((x0 + 80, iy), text, font=F(36, "Medium" if state == "running" else "Regular"), fill=col, anchor="lm")
+            d.text((x0 + 80, iy), text, font=F(36, "Medium" if state in ("running", "retry") else "Regular"), fill=col, anchor="lm")
         if all_done:
             d.text((cx, top + rh * len(rows) + 40), "Next: the display restarts and shows the TV settings to check.",
                    font=F(28, "Regular"), fill=DIM, anchor="mt")

@@ -46,7 +46,7 @@ grep -E '^(MOSQUE_NAME|MOSQUE_CITY|MOSQUE_LAT|MOSQUE_LON|MOSQUE_CODE|APP_VERSION
 
 # ---------------------------------------------------------------- TV screen
 mkdir -p "$RUN"; : > "$RUN/stages"; echo installing > "$RUN/mode"
-rm -f "$RUN"/inet-* "$RUN/online" "$RUN/error" "$RUN/deadline"
+rm -f "$RUN"/inet-* "$RUN/online" "$RUN/error" "$RUN/deadline" "$RUN/internet-final"
 LAST_STAGE=""
 mark() {   # mark <step-id>: this step starts now (the screen reads $RUN/stages)
     [ "$1" = "$LAST_STAGE" ] && return
@@ -240,6 +240,9 @@ until /usr/local/sbin/salah-online-tasks.sh >> "$LOG" 2>&1; do
     [ "$(date +%s)" -ge "$DEADLINE" ] && break
     sleep 10
 done
+# let the setup screen show the result ("All done" or what is left for later)
+touch "$RUN/internet-final"
+[ -f "$RUN/online" ] && sleep 8
 if ls "$LATER"/*.pending >/dev/null 2>&1; then
     systemctl enable salah-online-tasks.timer >> "$LOG" 2>&1 || true
     echo "internet tasks left for later: $(ls "$LATER" | grep pending | tr '\n' ' ')" >> "$LOG"
