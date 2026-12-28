@@ -236,6 +236,24 @@ def yaml_str(v):
     return json.dumps(str(v), ensure_ascii=False)   # JSON strings are valid YAML
 
 
+def register_display(username, settings, progress):
+    """Tell the cloud this masjid has a display, so its Moazzam can get display
+    updates. Not fatal: it can also be added on the super admin Display updates page."""
+    url = settings.get("update_url", "https://us-central1-salah-e-waqt-mobile.cloudfunctions.net/displayUpdate")
+    keyfile = os.path.expanduser(settings.get("publish_key_file", "~/.config/salah-display-signing/publish.key"))
+    try:
+        with open(keyfile) as f:
+            key = f.read().strip()
+        req = urllib.request.Request(url + "?action=register", method="POST",
+                                     data=json.dumps({"username": username}).encode(),
+                                     headers={"Content-Type": "application/json", "X-Publish-Key": key})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            r.read()
+        progress("Registered the display for app updates")
+    except Exception as e:  # noqa: BLE001
+        progress(f"Could not register the display for app updates ({e}); add it on the super admin page")
+
+
 def recovery_code():
     """Easy to read out on the phone: no 0/O or 1/I/L."""
     abc = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
@@ -324,6 +342,7 @@ def build_payload(data, settings, progress):
     }
     with open(os.path.join(d, "setup.env"), "w") as f:
         f.write(shell_env(env))
+    register_display(data["admin_user"], settings, progress)
     # Key that opens encrypted display updates (root-only on the Pi)
     bkey = os.path.expanduser(settings.get("bundle_key_file", "~/.config/salah-display-signing/bundle.key"))
     if not os.path.isfile(bkey):
